@@ -282,7 +282,7 @@ export function makeWebmail(cfg, previewsDir) {
   }
 
   /** Builds, checks and sends. Throws (sending nothing) if any check fails. */
-  async function send(contact, stem) {
+  async function send(contact, stem, { afterUid = 0 } = {}) {
     return withPage(async (page) => {
       await retryOnTimeout(async () => { await openInvite(page); await editAsNew(page); });
       await fill(page, contact);
@@ -332,31 +332,43 @@ export function makeWebmail(cfg, previewsDir) {
         else if (seen && r) outcome = seen;
         else { outcome = 'timeout'; shown = seen ? seen.slice(7) : null; }
       }
+      // After the Send click, the Sent folder decides. Never throws: a copy newer than afterUid addressed to
+      // this contact, or null (none yet, or the folder could not be read).
+      const sentCopy = async () => {
+        try {
+          await page.goto(`${base(page)}?_task=mail&_mbox=${encodeURIComponent(cfg.sentMailbox)}&_page=1`, NAV);
+          await page.waitForLoadState('networkidle', { timeout: 10000 }).catch(() => {});
+          await waitFor(page, () => !!document.querySelector('#messagelist tbody tr') || window.rcmail?.env?.messagecount === 0, null, { timeout: 15000 }).catch(() => {});
+          const rows = await page.$$eval('#messagelist tbody tr', (trs) => trs.map((r) => {
+            const b64 = r.id.replace('rcmrow', '').replace(/-/g, '+').replace(/_/g, '/');
+            let uid = 0; try { uid = Number(atob(b64)); } catch {}
+            return { uid, text: r.innerText.replace(/\s+/g, ' ').trim() };
+          }));
+          const mine = rows.filter((r) => r.uid > afterUid && r.text.toLowerCase().includes(contact.email.toLowerCase()));
+          return mine.sort((x, y) => y.uid - x.uid)[0] || null;
+        } catch { return null; }
+      };
+      const compose = { from: s.from, to: s.to, subject: s.subject, priority: s.priorityLabel };
       if (outcome !== 'ok') {
-        const e = new Error(outcome === 'timeout' ? `The webmail did not confirm this send${shown ? ` (it showed: ${shown})` : ''}. The connection may have been slow or dropped. Check the Sent folder before retrying.` : `The webmail refused to send: ${outcome.slice(7)}`);
+        // An error after Send is NOT proof that nothing went out: on 12-14 the webmail answered "An internal
+        // error occurred" for an email it had sent and saved. So look in Sent (twice, the copy can be late):
+        // there = sent; not there = uncertain. Never "failed", which would make it sendable again.
+        const said = outcome === 'timeout' ? (shown || 'no answer') : outcome.slice(7);
+        let copy = await sentCopy();
+        if (!copy) { await page.waitForTimeout(10000); copy = await sentCopy(); }
+        await backToInbox(page);
+        if (copy) return { compose, preview, sentUid: copy.uid, confirmed: true, note: `The webmail showed "${said}" after Send, but the email is in the Sent folder` };
+        const e = new Error(`The webmail showed "${said}" after Send and no copy is in the Sent folder yet. It may still have gone out: check Sent, then press "It was sent" or "It wasn't sent".`);
         e.preview = preview;
-        e.uncertain = outcome === 'timeout';
+        e.uncertain = true;
         throw e;
       }
       // The email is sent. From here on nothing may throw: a slow Sent check must never turn a sent
       // email into a "failed" one (that would make it sendable again).
-      let newest = null;
-      let confirmed = false;
-      try {
-        await page.waitForTimeout(1500);
-        await page.goto(`${base(page)}?_task=mail&_mbox=${encodeURIComponent(cfg.sentMailbox)}&_page=1`, NAV);
-        await page.waitForLoadState('networkidle', { timeout: 10000 }).catch(() => {});
-        await waitFor(page, () => !!document.querySelector('#messagelist tbody tr') || window.rcmail?.env?.messagecount === 0, null, { timeout: 15000 }).catch(() => {});
-        const rows = await page.$$eval('#messagelist tbody tr', (trs) => trs.map((r) => {
-          const b64 = r.id.replace('rcmrow', '').replace(/-/g, '+').replace(/_/g, '/');
-          let uid = 0; try { uid = Number(atob(b64)); } catch {}
-          return { uid, text: r.innerText.replace(/\s+/g, ' ').trim() };
-        }));
-        newest = rows.sort((x, y) => y.uid - x.uid)[0] || null;
-        confirmed = !!newest && newest.text.toLowerCase().includes(contact.email.toLowerCase());
-      } catch { /* sent, but the Sent folder could not be read: left unconfirmed */ }
+      await page.waitForTimeout(1500);
+      const copy = await sentCopy();
       await backToInbox(page);
-      return { compose: { from: s.from, to: s.to, subject: s.subject, priority: s.priorityLabel }, preview, sentUid: newest?.uid ?? null, confirmed };
+      return { compose, preview, sentUid: copy?.uid ?? null, confirmed: !!copy };
     });
   }
 

@@ -81,7 +81,7 @@ function blockerFor(c, log = readLog()) {
   const st = statusOf(c, log, getNoThanks()).status;
   if (st === 'sent' && !c.test) return `${c.email} was already sent the invite.`;
   if (st === 'no-thanks') return `${c.email} said "no thanks".`;
-  if (st === 'uncertain') return `The last send to ${c.email} may have gone out. Check the Sent folder, then clear it with "Mark not sent".`;
+  if (st === 'uncertain') return `The last send to ${c.email} may have gone out. Check the Sent folder, then press "It was sent" or "It wasn't sent".`;
   if (!c.test && sentToday(log) >= getSettings().dailyCap) return `Today's limit of ${getSettings().dailyCap} emails is reached.`;
   return null;
 }
@@ -101,8 +101,10 @@ async function sendOne(c) {
   if (why) throw new Error(why);
   return exclusive(`sending to ${c.email}`, async () => {
     try {
-      const r = await webmail.send(c, stemFor(c));
-      appendLog({ result: 'sent', test: !!c.test, email: c.email, name: c.name, sentUid: r.sentUid, confirmed: r.confirmed, preview: r.preview, detail: r.confirmed ? 'Copy found in Sent' : 'Sent, but the newest Sent copy did not match; check Sent' });
+      // only a Sent copy newer than every one logged so far can confirm this send
+      const afterUid = Math.max(0, ...readLog().map((x) => Number(x.sentUid) || 0));
+      const r = await webmail.send(c, stemFor(c), { afterUid });
+      appendLog({ result: 'sent', test: !!c.test, email: c.email, name: c.name, sentUid: r.sentUid, confirmed: r.confirmed, preview: r.preview, detail: r.note || (r.confirmed ? 'Copy found in Sent' : 'Sent, but no copy found in Sent yet; check Sent') });
       return r;
     } catch (e) {
       const detail = friendly(e.message);
