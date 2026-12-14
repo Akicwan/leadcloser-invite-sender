@@ -17,7 +17,7 @@ function loadConfig() {
   const file = path.join(DIR, 'config.json');
   if (!fs.existsSync(file)) stop('No config.json yet. Run setup.cmd, then open config.json and fill in your mailbox and invite.');
   let c;
-  try { c = JSON.parse(fs.readFileSync(file, 'utf8')); } catch (e) { stop(`config.json is not valid JSON: ${e.message}`); }
+  try { c = JSON.parse(fs.readFileSync(file, 'utf8').replace(/^\uFEFF/, '')); } catch (e) { stop(`config.json is not valid JSON: ${e.message}`); }
   if (!c.sender || /your\.name/i.test(c.sender)) stop('Set "sender" in config.json to your own mailbox address.');
   if (!c.invite?.subject || /PUT THE/i.test(c.invite.subject)) stop('Set "invite.subject" in config.json to the exact subject of the invite in your inbox.');
   if (!c.invite.placeholder) stop('Set "invite.placeholder" in config.json, e.g. "[Firm name]".');
