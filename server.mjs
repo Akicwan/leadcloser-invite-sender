@@ -49,6 +49,7 @@ const norm = (e) => String(e || '').trim().toLowerCase();
 function friendly(msg) {
   const m = String(msg || '').replace(/\u001b\[[0-9;]*m/g, '').split(/\n\s*Call log:/)[0].trim();
   if (/Timeout \d+ms exceeded/i.test(m)) return 'The webmail took too long to respond (over 30 seconds), so nothing was sent to this firm. It is usually a short slowdown: try again in a minute.';
+  if (/net::ERR_(NAME_NOT_RESOLVED|INTERNET_DISCONNECTED|NETWORK_CHANGED|CONNECTION_\w+|TIMED_OUT|ADDRESS_UNREACHABLE)/i.test(m)) return 'This PC lost its internet connection for a moment and could not reach the webmail. Nothing was sent. Check the internet, then try again.';
   if (/Target (page, context or browser )?(has been )?closed|Browser has been closed/i.test(m)) return 'The webmail Chrome window was closed. Press "Open webmail", log in, and try again. Nothing was sent to this firm.';
   return m.split('\n')[0];
 }

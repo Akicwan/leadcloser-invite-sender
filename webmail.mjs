@@ -29,7 +29,15 @@ export function makeWebmail(cfg, previewsDir) {
       throw new Error('Chrome is not open. Press "Open webmail", log in, then try again.');
     }
     try {
-      const page = browser.contexts().flatMap((c) => c.pages()).find((p) => p.url().includes('/3rdparty/roundcube/'));
+      const pages = browser.contexts().flatMap((c) => c.pages());
+      let page = pages.find((p) => p.url().includes('/3rdparty/roundcube/'));
+      // A short internet drop leaves the webmail tab on Chrome's error page; reloading it retries the webmail.
+      const errorTab = !page && pages.find((p) => p.url().startsWith('chrome-error://'));
+      if (errorTab) {
+        await errorTab.reload({ waitUntil: 'domcontentloaded', timeout: 30000 }).catch(() => {});
+        if (errorTab.url().includes('/3rdparty/roundcube/')) page = errorTab;
+        else if (errorTab.url().startsWith('chrome-error://')) throw new Error('This PC cannot reach the webmail right now (the internet may be down). Nothing was sent. Check the internet, then try again.');
+      }
       if (!page) throw new Error('The webmail is not logged in. Press "Open webmail", log in, then try again.');
       const onDialog = (d) => d.accept().catch(() => {}); // e.g. "leave this page?" when discarding a dry run
       page.on('dialog', onDialog);
@@ -43,7 +51,31 @@ export function makeWebmail(cfg, previewsDir) {
     }
   }
 
-  const base = (page) => page.url().split('?')[0];
+  // The webmail's own address, remembered so a retry still works from Chrome's error page.
+  let lastBase = null;
+  const base = (page) => {
+    const u = page.url().split('?')[0];
+    if (u.includes('/3rdparty/roundcube/')) lastBase = u;
+    return lastBase || u;
+  };
+  // Navigations wait for the HTML only; each step then waits (on a timer, not on Chrome drawing frames)
+  // for exactly what it needs. This keeps working when the window is minimized, covered or the screen is off.
+  const NAV = { waitUntil: 'domcontentloaded' };
+
+  // Waits by asking the page from here every 300 ms, not with a timer inside the page: Chrome slows a hidden
+  // page's own timers (to once a minute after a while), but answers these questions straight away.
+  async function waitFor(page, fn, arg, { timeout = 30000 } = {}) {
+    const end = Date.now() + timeout;
+    for (;;) {
+      // a page that is mid-navigation (or stuck) just gets asked again; a closed page or connection ends the wait
+      const ask = page.evaluate(fn, arg).catch((e) => { if (/has been closed|Target closed|disconnected/i.test(e.message)) throw e; return null; });
+      ask.catch(() => {}); // if the 5 s timer wins, a late "closed" must not crash the server
+      const v = await Promise.race([ask, new Promise((r) => setTimeout(() => r(null), 5000))]);
+      if (v) return v;
+      if (Date.now() >= end) throw new Error(`Timeout ${timeout}ms exceeded while waiting for the webmail page.`);
+      await new Promise((r) => setTimeout(r, 300));
+    }
+  }
 
   async function assertLoggedIn(page) {
     const loginForm = await page.locator('#rcmloginuser, input#user, input[name=user]').count();
@@ -59,10 +91,10 @@ export function makeWebmail(cfg, previewsDir) {
   async function findInviteUid(page) {
     const { mailbox, subject } = cfg.invite;
     for (let p = 1; p <= 20; p++) {
-      await page.goto(`${base(page)}?_task=mail&_mbox=${encodeURIComponent(mailbox)}&_page=${p}`);
-      await page.waitForLoadState('networkidle');
+      await page.goto(`${base(page)}?_task=mail&_mbox=${encodeURIComponent(mailbox)}&_page=${p}`, NAV);
+      await page.waitForLoadState('networkidle', { timeout: 10000 }).catch(() => {});
       await assertLoggedIn(page);
-      await page.waitForFunction(() => document.querySelector('#messagelist tbody tr') || window.rcmail?.env?.messagecount === 0, null, { timeout: 15000 }).catch(() => {});
+      await waitFor(page, () => !!document.querySelector('#messagelist tbody tr') || window.rcmail?.env?.messagecount === 0, null, { timeout: 15000 }).catch(() => {});
       const found = await page.evaluate((subj) => {
         const uids = [];
         for (const tr of document.querySelectorAll('#messagelist tbody tr')) {
@@ -78,13 +110,13 @@ export function makeWebmail(cfg, previewsDir) {
       if (found.uids.length) return Math.max(...found.uids);
       if (p >= found.pages) break;
     }
-    await page.goto(`${base(page)}?_task=mail&_mbox=${encodeURIComponent(mailbox)}&_page=1`).catch(() => {});
+    await page.goto(`${base(page)}?_task=mail&_mbox=${encodeURIComponent(mailbox)}&_page=1`, NAV).catch(() => {});
     return null;
   }
 
   async function showInvite(page, uid) {
-    await page.goto(`${base(page)}?_task=mail&_mbox=${encodeURIComponent(cfg.invite.mailbox)}&_uid=${uid}&_action=show`);
-    await page.waitForLoadState('networkidle');
+    await page.goto(`${base(page)}?_task=mail&_mbox=${encodeURIComponent(cfg.invite.mailbox)}&_uid=${uid}&_action=show`, NAV);
+    await page.waitForLoadState('networkidle', { timeout: 10000 }).catch(() => {});
     await assertLoggedIn(page);
     return (await page.locator('h2.subject, .subject').first().innerText().catch(() => '')).trim().includes(cfg.invite.subject);
   }
@@ -104,33 +136,51 @@ export function makeWebmail(cfg, previewsDir) {
     try {
       return await fn();
     } catch (e) {
-      if (!/timeout/i.test(e.message)) throw e;
-      await new Promise((r) => setTimeout(r, 5000));
+      // a slow page or a short internet drop: nothing has been sent yet, so wait and try once more
+      if (!/timeout|net::ERR_/i.test(e.message)) throw e;
+      await new Promise((r) => setTimeout(r, /net::ERR_/.test(e.message) ? 10000 : 5000));
       return fn();
     }
   }
 
   async function editAsNew(page) {
-    await page.getByRole('button', { name: 'More' }).or(page.locator('a.more:visible')).first().click();
-    await page.getByRole('menuitem', { name: 'Edit as new' }).or(page.locator('a:visible', { hasText: 'Edit as new' })).first().click();
-    await page.waitForURL(/_action=compose/, { timeout: 30000 });
-    await page.waitForFunction(() => window.tinymce?.get('composebody')?.initialized, null, { timeout: 30000 })
-      .catch(() => { throw new Error('The compose window opened without the HTML editor; the picture would be lost.'); });
+    // Roundcube's own "More > Edit as new" item, clicked inside the page: no mouse, no scrolling.
+    await waitFor(page, () => [...document.querySelectorAll('a')].some((a) => /^\s*edit as new\s*$/i.test(a.textContent) && /\bactive\b/.test(a.className)), null, { timeout: 30000 });
+    await page.evaluate(() => [...document.querySelectorAll('a')].find((a) => /^\s*edit as new\s*$/i.test(a.textContent) && /\bactive\b/.test(a.className)).click());
+    await page.waitForURL(/_action=compose/, { timeout: 30000, waitUntil: 'domcontentloaded' });
+    await waitFor(page, () => window.tinymce?.get('composebody')?.initialized, null, { timeout: 30000 })
+      .catch(() => { throw new Error('The compose window did not finish loading its editor (timeout). Nothing was sent.'); });
   }
 
   async function fill(page, contact) {
     // "Edit as new" keeps the invite's original To (the sender's own mailbox): remove every box first
-    const boxes = page.locator('#compose_to li.recipient');
-    for (let i = 0; i < 10 && (await boxes.count()) > 0; i++) {
-      await boxes.first().locator('a, button').last().click();
+    // Everything here runs inside the page (no mouse), so it works while the window is not drawn.
+    for (let i = 0; i < 10; i++) {
+      const left = await page.evaluate(() => {
+        const li = document.querySelector('#compose_to li.recipient');
+        if (li) [...li.querySelectorAll('a, button')].pop()?.click();
+        return document.querySelectorAll('#compose_to li.recipient').length;
+      });
+      if (!left) break;
       await page.waitForTimeout(250);
     }
-    if ((await page.inputValue('#_to')).trim()) throw new Error('Could not clear the To field.');
-    const toInput = page.locator('#compose_to input:visible, .recipient-input input:visible').first();
-    await toInput.click();
-    await toInput.fill(contact.email);
-    await toInput.press(',');
-    await page.waitForTimeout(400);
+    if ((await page.evaluate(() => document.querySelector('#_to')?.value || '')).trim()) throw new Error('Could not clear the To field.');
+    const to = await page.evaluate(async (email) => {
+      const inp = document.querySelector('#compose_to .recipient-input input') || document.querySelector('#compose_to input[type=text]');
+      inp.focus();
+      inp.value = email + ', ';
+      inp.dispatchEvent(new Event('input', { bubbles: true }));
+      inp.dispatchEvent(new Event('change', { bubbles: true }));
+      await new Promise((r) => setTimeout(r, 400));
+      return document.querySelector('#_to')?.value || '';
+    }, contact.email);
+    if (!to.toLowerCase().includes(contact.email.toLowerCase())) {
+      // fallback: type it and a comma, keyboard only
+      const toInput = page.locator('#compose_to .recipient-input input').first();
+      await toInput.fill(contact.email);
+      await toInput.press(',');
+      await page.waitForTimeout(400);
+    }
 
     await page.evaluate(([ph, name, footerLine, footer]) => {
       const ed = window.tinymce.get('composebody');
@@ -143,10 +193,23 @@ export function makeWebmail(cfg, previewsDir) {
       ed.setDirty(true);
     }, [cfg.invite.placeholder, contact.name, cfg.footerLine, contact.footer || '']);
 
-    await page.selectOption('select[name=_priority]', cfg.priority);
+    await page.evaluate((v) => { const sel = document.querySelector('select[name=_priority]'); sel.value = v; sel.dispatchEvent(new Event('change', { bubbles: true })); }, cfg.priority);
   }
 
   async function readCompose(page) {
+    // The editor's picture loads after the page itself (and slowly after an internet drop): give it time,
+    // and reload a broken one once, before counting it.
+    const settled = (needLoaded) => waitFor(page, (needLoaded) => {
+      const imgs = [...(window.tinymce?.get('composebody')?.getBody()?.querySelectorAll('img') || [])];
+      return imgs.length > 0 && imgs.every((i) => i.complete && (!needLoaded || i.naturalWidth > 0));
+    }, needLoaded, { timeout: 15000 }).catch(() => {});
+    await settled(false);
+    const broken = await page.evaluate(() => {
+      const bad = [...(window.tinymce?.get('composebody')?.getBody()?.querySelectorAll('img') || [])].filter((i) => i.complete && i.naturalWidth === 0);
+      for (const i of bad) i.src = i.getAttribute('src');
+      return bad.length;
+    });
+    if (broken) await settled(true);
     return page.evaluate(() => {
       const ed = window.tinymce?.get('composebody');
       const sel = document.querySelector('#_from');
@@ -202,7 +265,7 @@ export function makeWebmail(cfg, previewsDir) {
   }
 
   async function backToInbox(page) {
-    await page.goto(`${base(page)}?_task=mail&_mbox=INBOX&_page=1`).catch(() => {});
+    await page.goto(`${base(page)}?_task=mail&_mbox=INBOX&_page=1`, NAV).catch(() => {});
   }
 
   /** Builds the email for this contact, checks it, saves a preview, then discards it. Sends nothing. */
@@ -232,13 +295,45 @@ export function makeWebmail(cfg, previewsDir) {
         e.preview = preview;
         throw e;
       }
-      await page.locator('button.send:visible, a.send:visible').or(page.getByRole('button', { name: 'Send' })).first().click();
-      const outcome = await Promise.race([
-        page.locator('#messagestack .confirmation').first().waitFor({ timeout: 90000 }).then(() => 'ok'),
-        page.locator('#messagestack .error').first().waitFor({ timeout: 90000 }).then(async () => 'error: ' + (await page.locator('#messagestack .error').first().innerText())),
-      ]).catch(() => 'timeout');
+      // The webmail's own answer to the send request decides; the on-screen message is only a backup.
+      const answer = page.waitForResponse((r) => r.request().method() === 'POST' && /_action=send\b/.test(r.url() + '&' + (r.request().postData() || '')), { timeout: 90000 })
+        .then(async (r) => ({ status: r.status(), body: await r.text().catch(() => '') }))
+        .catch(() => null);
+      const toast = waitFor(page, () => {
+        const ok = document.querySelector('#messagestack .confirmation');
+        const bad = document.querySelector('#messagestack .error');
+        return ok ? 'ok' : bad ? 'error: ' + bad.textContent.trim() : null;
+      }, null, { timeout: 90000 }).catch(() => null);
+      const clicked = await page.evaluate(() => {
+        const btn = [...document.querySelectorAll('button.send, a.send')].find((x) => /command\('send'/.test(x.getAttribute('onclick') || ''));
+        if (!btn) return false;
+        btn.click();
+        return true;
+      });
+      if (!clicked) {
+        await backToInbox(page);
+        const e = new Error('Not sent: the Send button was not found in the compose window.');
+        e.preview = preview;
+        throw e;
+      }
+      let outcome = null;
+      const r = await answer;
+      if (r?.body && /sent_successfully/.test(r.body)) outcome = 'ok';
+      else if (r?.body) {
+        const m = r.body.match(/display_message\(\s*"((?:[^"\\]|\\.)*)"\s*,\s*"error"/);
+        if (m) { try { outcome = 'error: ' + JSON.parse('"' + m[1] + '"'); } catch { outcome = 'error: ' + m[1]; } }
+      }
+      // No readable answer: fall back to the on-screen message. Without the server's own answer an on-screen
+      // error may just be a dropped connection after the email went out, so it counts as uncertain (never "failed").
+      let shown = null;
+      if (!outcome) {
+        const seen = await Promise.race([toast, new Promise((res) => setTimeout(() => res(null), 8000))]);
+        if (seen === 'ok') outcome = 'ok';
+        else if (seen && r) outcome = seen;
+        else { outcome = 'timeout'; shown = seen ? seen.slice(7) : null; }
+      }
       if (outcome !== 'ok') {
-        const e = new Error(outcome === 'timeout' ? 'No "sent" confirmation from the webmail within 90 s. Check the Sent folder before retrying.' : `The webmail refused to send: ${outcome.slice(7)}`);
+        const e = new Error(outcome === 'timeout' ? `The webmail did not confirm this send${shown ? ` (it showed: ${shown})` : ''}. The connection may have been slow or dropped. Check the Sent folder before retrying.` : `The webmail refused to send: ${outcome.slice(7)}`);
         e.preview = preview;
         e.uncertain = outcome === 'timeout';
         throw e;
@@ -249,9 +344,9 @@ export function makeWebmail(cfg, previewsDir) {
       let confirmed = false;
       try {
         await page.waitForTimeout(1500);
-        await page.goto(`${base(page)}?_task=mail&_mbox=${encodeURIComponent(cfg.sentMailbox)}&_page=1`);
-        await page.waitForLoadState('networkidle').catch(() => {});
-        await page.waitForFunction(() => document.querySelector('#messagelist tbody tr') || window.rcmail?.env?.messagecount === 0, null, { timeout: 15000 }).catch(() => {});
+        await page.goto(`${base(page)}?_task=mail&_mbox=${encodeURIComponent(cfg.sentMailbox)}&_page=1`, NAV);
+        await page.waitForLoadState('networkidle', { timeout: 10000 }).catch(() => {});
+        await waitFor(page, () => !!document.querySelector('#messagelist tbody tr') || window.rcmail?.env?.messagecount === 0, null, { timeout: 15000 }).catch(() => {});
         const rows = await page.$$eval('#messagelist tbody tr', (trs) => trs.map((r) => {
           const b64 = r.id.replace('rcmrow', '').replace(/-/g, '+').replace(/_/g, '/');
           let uid = 0; try { uid = Number(atob(b64)); } catch {}
