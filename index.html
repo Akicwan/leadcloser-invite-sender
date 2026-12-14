@@ -1,0 +1,312 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Tester invite sender</title>
+<style>
+  :root { --teal:#0f766e; --teal-50:#f0fdfa; --ink:#0f172a; --mute:#64748b; --line:#e2e8f0; --bg:#f8fafc; --red:#b91c1c; --red-50:#fef2f2; --amber:#b45309; --amber-50:#fffbeb; --green:#15803d; --green-50:#f0fdf4; }
+  * { box-sizing: border-box; }
+  body { margin:0; font:14px/1.45 system-ui, -apple-system, "Segoe UI", Roboto, sans-serif; color:var(--ink); background:var(--bg); }
+  header { background:#fff; border-bottom:1px solid var(--line); padding:14px 24px; display:flex; align-items:center; gap:16px; position:sticky; top:0; z-index:5; }
+  header h1 { font-size:17px; margin:0; }
+  header .sub { color:var(--mute); font-size:13px; }
+  header .grow { flex:1; }
+  main { max-width:1200px; margin:0 auto; padding:20px 24px 60px; display:grid; gap:16px; }
+  .card { background:#fff; border:1px solid var(--line); border-radius:10px; padding:16px; }
+  .card h2 { font-size:14px; margin:0 0 10px; }
+  .row { display:flex; align-items:center; gap:10px; flex-wrap:wrap; }
+  .stats { display:grid; grid-template-columns:repeat(4, 1fr); gap:12px; }
+  .stat { background:#fff; border:1px solid var(--line); border-radius:10px; padding:12px 14px; }
+  .stat .n { font-size:22px; font-weight:650; }
+  .stat .l { color:var(--mute); font-size:12px; }
+  button { font:inherit; border:1px solid var(--line); background:#fff; color:var(--ink); border-radius:7px; padding:6px 11px; cursor:pointer; }
+  button:hover:not(:disabled) { border-color:#94a3b8; }
+  button:disabled { opacity:.45; cursor:not-allowed; }
+  button.primary { background:var(--teal); border-color:var(--teal); color:#fff; }
+  button.primary:hover:not(:disabled) { background:#115e59; }
+  button.danger { color:var(--red); }
+  button.small { padding:3px 8px; font-size:12.5px; }
+  input[type=number] { width:64px; }
+  input, textarea, select { font:inherit; border:1px solid var(--line); border-radius:7px; padding:5px 8px; }
+  .pill { display:inline-flex; align-items:center; gap:6px; padding:3px 10px; border-radius:999px; font-size:12.5px; border:1px solid var(--line); }
+  .pill::before { content:""; width:8px; height:8px; border-radius:50%; background:currentColor; }
+  .ok { color:var(--green); background:var(--green-50); border-color:#bbf7d0; }
+  .warn { color:var(--amber); background:var(--amber-50); border-color:#fde68a; }
+  .bad { color:var(--red); background:var(--red-50); border-color:#fecaca; }
+  .note { color:var(--mute); font-size:12.5px; }
+  .msg { padding:9px 12px; border-radius:8px; margin-top:10px; }
+  .progress { height:8px; background:#e2e8f0; border-radius:99px; overflow:hidden; flex:1; min-width:160px; }
+  .progress > div { height:100%; background:var(--teal); transition:width .3s; }
+  table { width:100%; border-collapse:collapse; }
+  th, td { text-align:left; padding:8px 8px; border-bottom:1px solid var(--line); vertical-align:middle; }
+  th { font-size:12px; color:var(--mute); font-weight:600; background:#fff; }
+  td.rank { color:var(--mute); width:44px; }
+  td .greet { display:flex; align-items:center; gap:4px; white-space:nowrap; }
+  td .greet input { width:220px; }
+  td .email { font-family:ui-monospace, Consolas, monospace; font-size:12.5px; }
+  td .who { color:var(--mute); font-size:12px; max-width:300px; }
+  td.actions { white-space:nowrap; text-align:right; }
+  .badge { display:inline-block; padding:2px 8px; border-radius:6px; font-size:12px; border:1px solid var(--line); }
+  .tabs { display:flex; gap:4px; }
+  .tabs button.on { background:var(--teal-50); border-color:var(--teal); color:var(--teal); }
+  .mailhead { display:grid; grid-template-columns:90px 1fr; gap:2px 10px; margin-top:10px; font-size:13px; }
+  .mailhead span:nth-child(odd) { color:var(--mute); }
+  iframe.mail { width:100%; max-width:760px; height:720px; border:1px solid var(--line); border-radius:8px; margin-top:10px; background:#fff; }
+  .log { max-height:260px; overflow:auto; font-size:12.5px; }
+  .log div { padding:4px 0; border-bottom:1px dashed var(--line); }
+  dialog { border:1px solid var(--line); border-radius:12px; padding:18px; width:min(680px, 92vw); }
+  dialog textarea { width:100%; height:220px; font-family:ui-monospace, Consolas, monospace; font-size:12.5px; }
+  .test-row td { background:#f8fafc; }
+</style>
+</head>
+<body>
+<header>
+  <div>
+    <h1>Tester invite sender</h1>
+    <div class="sub" id="sub">Loading…</div>
+  </div>
+  <div class="grow"></div>
+  <span class="pill" id="wm">…</span>
+  <button id="openWm">Open webmail</button>
+</header>
+
+<main>
+  <div class="stats">
+    <div class="stat"><div class="n" id="sReady">–</div><div class="l">Ready to send</div></div>
+    <div class="stat"><div class="n" id="sSent">–</div><div class="l">Sent</div></div>
+    <div class="stat"><div class="n" id="sNo">–</div><div class="l">"No thanks" / failed</div></div>
+    <div class="stat"><div class="n" id="sToday">–</div><div class="l">Sent today (limit <input type="number" id="cap" min="1" max="200" title="Daily limit">)</div></div>
+  </div>
+
+  <div class="card">
+    <h2>Send a batch</h2>
+    <div class="row">
+      Send the next <input type="number" id="bCount" min="1" max="100"> ready firms, one every
+      <input type="number" id="bMin" min="30"> – <input type="number" id="bMax" min="30"> seconds
+      <button class="primary" id="bStart">Start batch</button>
+      <button class="danger" id="bStop" hidden>Stop after this one</button>
+    </div>
+    <div id="bState" class="row" style="margin-top:10px"></div>
+    <div class="note" style="margin-top:8px">Each email goes to one firm only, at Highest priority, from the invite in the webmail. A batch stops at the first problem. Best on weekday mornings. Never re-email anyone who said "no thanks".</div>
+  </div>
+
+  <div class="card" id="dryCard" hidden>
+    <div class="row"><h2 style="margin:0">Last check (nothing was sent)</h2><div style="flex:1"></div><button class="small" id="dryHide">Hide</button></div>
+    <div id="dryText"></div>
+    <div class="mailhead" id="dryHead"></div><iframe class="mail" id="dryMail" title="The email as it would be sent"></iframe>
+  </div>
+
+  <div class="card">
+    <div class="row" style="margin-bottom:10px">
+      <h2 style="margin:0">Firms</h2>
+      <div class="tabs" id="tabs"></div>
+      <div class="grow" style="flex:1"></div>
+      <input id="q" placeholder="Search firm or email" style="width:220px">
+      <button id="importBtn">Import CSV…</button>
+    </div>
+    <table>
+      <thead><tr><th>#</th><th>Greeting</th><th>Email · contact</th><th>Status</th><th style="text-align:right">Actions</th></tr></thead>
+      <tbody id="rows"></tbody>
+    </table>
+  </div>
+
+  <div class="card">
+    <h2>Activity (Malaysia time)</h2>
+    <div class="log" id="log"></div>
+  </div>
+</main>
+
+<dialog id="importDlg">
+  <h2 style="margin-top:0;font-size:15px">Import firms from CSV</h2>
+  <p class="note">Header row with at least <b>firm</b> (the name used in the greeting; also accepted: greeting / company / name) and <b>email</b>. Optional: <b>footer</b> (replaces the footer's "where we found your address" line for that firm), <b>note</b>, and <b>test</b> (yes = your own test inbox: never in a batch, can be re-sent). You can paste straight from Excel or Google Sheets.</p>
+  <input type="file" id="csvFile" accept=".csv,.txt,.tsv">
+  <textarea id="csvText" placeholder="firm,email&#10;Example Corporate Services,hello@example.com"></textarea>
+  <div class="row" style="margin-top:10px">
+    <label><input type="checkbox" id="csvReplace"> Replace the whole list (sent history is kept)</label>
+    <div style="flex:1"></div>
+    <button id="csvCancel">Cancel</button>
+    <button class="primary" id="csvGo">Import</button>
+  </div>
+  <div id="csvMsg"></div>
+</dialog>
+
+<script>
+const TOKEN = '__TOKEN__';
+const $ = (id) => document.getElementById(id);
+const esc = (s) => String(s ?? '').replace(/[&<>"']/g, (c) => ({ '&':'&amp;', '<':'&lt;', '>':'&gt;', '"':'&quot;', "'":'&#39;' }[c]));
+async function call(path, body) {
+  const r = await fetch(path, { method: body ? 'POST' : 'GET', headers: { 'x-token': TOKEN, 'content-type': 'application/json' }, body: body ? JSON.stringify(body) : undefined });
+  const j = await r.json().catch(() => ({}));
+  if (!r.ok) throw new Error(j.error || r.statusText);
+  return j;
+}
+const prev = (f) => `/preview/${encodeURIComponent(f)}?t=${TOKEN}`;
+let S = null, filter = 'all', lastRowsKey = '', working = null, hiddenDry = null;
+
+const STATUS = {
+  ready: ['Ready', ''], sent: ['Sent', 'ok'], 'no-thanks': ['No thanks', 'warn'], failed: ['Failed', 'bad'], uncertain: ['Check Sent folder', 'bad'],
+};
+
+function render() {
+  if (!S) return;
+  $('sub').textContent = `${S.invite} · from ${S.sender} · "${S.subject}"`;
+  const wm = S.webmail;
+  const wmText = !wm.chrome ? ['Chrome not open', 'bad'] : wm.webmail === 'ready' ? ['Webmail logged in', 'ok'] : wm.webmail === 'login' ? ['Log in to the webmail', 'warn'] : ['Webmail not open', 'bad'];
+  $('wm').textContent = wmText[0]; $('wm').className = 'pill ' + wmText[1];
+  $('openWm').hidden = wm.webmail === 'ready';
+
+  const firms = S.contacts.filter((c) => !c.test);
+  const count = (st) => firms.filter((c) => c.status === st).length;
+  $('sReady').textContent = count('ready');
+  $('sSent').textContent = count('sent');
+  $('sNo').textContent = `${count('no-thanks')} / ${count('failed') + count('uncertain')}`;
+  $('sToday').textContent = `${S.sentToday}`;
+  if (document.activeElement !== $('cap')) $('cap').value = S.settings.dailyCap;
+  for (const [id, k] of [['bCount', 'batchSize'], ['bMin', 'gapMin'], ['bMax', 'gapMax']]) if (!$(id).value) $(id).value = S.settings[k];
+
+  // batch
+  const b = S.batch || {};
+  $('bStart').disabled = !!b.running || !!S.busy || wm.webmail !== 'ready';
+  $('bStop').hidden = !b.running;
+  let bs = '';
+  if (b.running) {
+    const pct = b.total ? Math.round((b.done / b.total) * 100) : 0;
+    const next = b.nextAt ? Math.max(0, Math.round((b.nextAt - Date.now()) / 1000)) : null;
+    bs = `<div class="progress"><div style="width:${pct}%"></div></div><span>${b.sent} of ${b.total} sent</span>`
+       + (b.current ? `<span class="pill">Sending to ${esc(b.current)}</span>` : '')
+       + (next !== null ? `<span class="pill">Next in ${Math.floor(next / 60)}:${String(next % 60).padStart(2, '0')}</span>` : '')
+       + (b.stop ? '<span class="pill warn">Stopping after this one</span>' : '');
+  } else if (b.finishedAt) {
+    bs = `<span class="pill ${b.error ? 'bad' : 'ok'}">Last batch (${esc(b.startedAt)} – ${esc(b.finishedAt)}): ${b.sent} of ${b.total} sent${b.stopped ? ', stopped' : ''}</span>`;
+  }
+  if (b.error) bs += `<div class="msg bad" style="flex-basis:100%">Batch stopped: ${esc(b.error)}</div>`;
+  if (S.busy && !b.running) bs += `<span class="pill">Working: ${esc(S.busy)}…</span>`;
+  $('bState').innerHTML = bs;
+
+  // dry run
+  const d = S.lastDryRun;
+  $('dryCard').hidden = !d || hiddenDry === d.preview;
+  if (d) {
+    $('dryText').innerHTML = `Checked ${esc(d.at)} for <b>${esc(d.email)}</b>`
+      + (d.problems.length ? `<div class="msg bad">Would NOT send: ${d.problems.map(esc).join('; ')}</div>` : '<div class="msg ok">All checks passed. Nothing was sent.</div>');
+    $('dryHead').innerHTML = [['From', d.compose.from], ['To', d.compose.to.replace(/,\s*$/, '')], ['Subject', d.compose.subject], ['Priority', d.compose.priority]].map(([k, v]) => `<span>${k}</span><span>${esc(v)}</span>`).join('');
+    if ($('dryMail').dataset.src !== d.preview) { $('dryMail').dataset.src = d.preview; $('dryMail').src = prev(d.preview); }
+  }
+
+  // tabs
+  const tabs = [['all', 'All', firms.length], ['ready', 'Ready', count('ready')], ['sent', 'Sent', count('sent')], ['no-thanks', 'No thanks', count('no-thanks')], ['problem', 'Failed', count('failed') + count('uncertain')]];
+  $('tabs').innerHTML = tabs.map(([k, l, n]) => `<button class="small ${filter === k ? 'on' : ''}" data-tab="${k}">${l} ${n}</button>`).join('');
+
+  // rows: skip re-render while the person is typing in the table
+  const q = $('q').value.trim().toLowerCase();
+  const list = S.contacts.filter((c) => (filter === 'all' || (filter === 'problem' ? ['failed', 'uncertain'].includes(c.status) : c.status === filter) || c.test)
+    && (!q || `${c.name} ${c.firm} ${c.email}`.toLowerCase().includes(q)));
+  const key = JSON.stringify([list, filter, !!S.busy, !!b.running, wm.webmail, working]);
+  if (key === lastRowsKey || $('rows').contains(document.activeElement) && document.activeElement.tagName === 'INPUT') return;
+  lastRowsKey = key;
+  const canAct = !S.busy && !b.running && wm.webmail === 'ready';
+  const [gPre, gPost = ''] = (S.greeting || 'Hi {name} team,').split('{name}');
+  $('rows').innerHTML = list.map((c) => {
+    const [label, cls] = STATUS[c.status] || [c.status, ''];
+    const when = c.at ? ` · ${esc(c.at)}` : '';
+    const sendable = c.test || c.status === 'ready' || c.status === 'failed';
+    const busyHere = working === c.id;
+    return `<tr class="${c.test ? 'test-row' : ''}" data-id="${c.id}">
+      <td class="rank">${esc(c.rank)}</td>
+      <td><div class="greet">${esc(gPre)}<input value="${esc(c.name)}" data-name="${c.id}" title="${esc(c.firm)}">${esc(gPost)}</div>
+          ${c.footer ? `<div class="note">Footer: ${esc(c.footer)}</div>` : ''}</td>
+      <td><div class="email">${esc(c.email)}</div><div class="who">${esc(c.test ? c.note : [c.note, c.area].filter(Boolean).join(' · '))}</div></td>
+      <td><span class="badge ${cls}" title="${esc(c.detail || '')}">${label}${when}</span>
+          ${c.status === 'uncertain' ? `<div class="row" style="margin-top:4px"><button class="small" data-act="mark-sent">It was sent</button><button class="small" data-act="clear">It wasn't sent</button></div>` : ''}
+          ${c.status === 'failed' ? `<div class="note">${esc(c.detail || '')}</div>` : ''}</td>
+      <td class="actions">
+        <button class="small" data-act="dry" ${canAct ? '' : 'disabled'} title="Build the email in the webmail, check it and show it here. Sends nothing.">${busyHere ? 'Checking…' : 'Check'}</button>
+        <button class="small primary" data-act="send" ${canAct && sendable ? '' : 'disabled'}>Send</button>
+        ${c.test ? '' : `<button class="small" data-act="nothanks">${c.status === 'no-thanks' ? 'Undo no thanks' : 'No thanks'}</button>`}
+        <button class="small" data-act="footer" title="Change the footer's 'where we found your address' line for this firm">Footer</button>
+        ${c.test ? '' : `<button class="small danger" data-act="remove" ${c.status === 'sent' ? 'disabled' : ''}>Remove</button>`}
+      </td></tr>`;
+  }).join('') || '<tr><td colspan="5" class="note">No firms here.</td></tr>';
+}
+
+async function refresh() {
+  try { S = await call('/api/state'); render(); } catch (e) { $('wm').textContent = 'Server stopped: run start.cmd'; $('wm').className = 'pill bad'; }
+}
+setInterval(refresh, 2000); refresh();
+
+$('dryHide').onclick = () => { hiddenDry = S?.lastDryRun?.preview; render(); };
+$('tabs').onclick = (e) => { const t = e.target.closest('[data-tab]'); if (t) { filter = t.dataset.tab; lastRowsKey = ''; render(); } };
+$('q').oninput = () => { lastRowsKey = ''; render(); };
+$('openWm').onclick = async () => { try { await call('/api/open-webmail', {}); setTimeout(refresh, 1500); } catch (e) { alert(e.message); } };
+$('cap').onchange = async () => { try { await call('/api/settings', { dailyCap: $('cap').value }); refresh(); } catch (e) { alert(e.message); } };
+
+$('rows').addEventListener('change', async (e) => {
+  const id = e.target.dataset.name; if (!id) return;
+  try { await call('/api/contact/update', { id, name: e.target.value }); } catch (err) { alert(err.message); }
+  lastRowsKey = ''; refresh();
+});
+$('rows').addEventListener('keydown', (e) => { if (e.key === 'Enter' && e.target.dataset.name) e.target.blur(); });
+$('rows').addEventListener('click', async (e) => {
+  const btn = e.target.closest('[data-act]'); if (!btn) return;
+  const id = btn.closest('tr').dataset.id; const c = S.contacts.find((x) => x.id === id);
+  try {
+    if (btn.dataset.act === 'dry') {
+      working = id; lastRowsKey = ''; render();
+      await call('/api/dry-run', { id });
+      $('dryCard').scrollIntoView({ behavior: 'smooth' });
+    } else if (btn.dataset.act === 'send') {
+      if (!confirm(`Send the invite to:\n\n${(S.greeting || 'Hi {name} team,').split('{name}').join(c.name)}\n${c.email}\n\nThis cannot be undone.`)) return;
+      working = id; lastRowsKey = ''; render();
+      const r = await call('/api/send', { id });
+      alert(r.confirmed ? `Sent to ${c.email}. Copy found in the Sent folder.` : `Sent to ${c.email}, but the Sent folder copy did not match. Please check the Sent folder.`);
+    } else if (btn.dataset.act === 'nothanks') {
+      await call('/api/no-thanks', { email: c.email, on: c.status !== 'no-thanks' });
+    } else if (btn.dataset.act === 'footer') {
+      const v = prompt(`Footer line for ${c.email}. Leave empty to keep:\n"${S.footerLine}"`, c.footer || '');
+      if (v !== null) await call('/api/contact/update', { id, footer: v });
+    } else if (btn.dataset.act === 'remove') {
+      if (confirm(`Remove ${c.name} (${c.email}) from the list?`)) await call('/api/contact/delete', { id });
+    } else if (btn.dataset.act === 'mark-sent') {
+      if (confirm(`You found the email to ${c.email} in the Sent folder?`)) await call('/api/mark-sent', { email: c.email });
+    } else if (btn.dataset.act === 'clear') {
+      if (confirm(`You checked the Sent folder and there is NO email to ${c.email}? It can then be sent again.`)) await call('/api/clear-uncertain', { email: c.email });
+    }
+  } catch (err) { alert(err.message); }
+  finally { working = null; lastRowsKey = ''; refresh(); }
+});
+
+$('bStart').onclick = async () => {
+  const body = { count: $('bCount').value, gapMin: $('bMin').value, gapMax: $('bMax').value };
+  try {
+    const plan = await call('/api/batch/start', body);
+    const n = plan.confirm.length; const mins = [Math.round((n - 1) * body.gapMin / 60), Math.round((n - 1) * body.gapMax / 60)];
+    if (!confirm(`Send the invite to these ${n} firms, one at a time (about ${mins[0]}–${mins[1]} minutes)?\n\n${plan.emails.join('\n')}\n\nThis cannot be undone.`)) return;
+    await call('/api/batch/start', { ...body, expect: plan.confirm });
+  } catch (e) { alert(e.message); }
+  refresh();
+};
+$('bStop').onclick = async () => { await call('/api/batch/stop', {}); refresh(); };
+
+$('importBtn').onclick = () => { $('csvMsg').textContent = ''; $('importDlg').showModal(); };
+$('csvCancel').onclick = () => $('importDlg').close();
+$('csvFile').onchange = async () => { const f = $('csvFile').files[0]; if (f) $('csvText').value = await f.text(); };
+$('csvGo').onclick = async () => {
+  const replace = $('csvReplace').checked;
+  if (replace && !confirm('Replace the whole list? Sent history and "no thanks" are kept.')) return;
+  try {
+    const r = await call('/api/import', { csv: $('csvText').value, replace });
+    $('csvMsg').innerHTML = `<div class="msg ok">Added ${r.added}.${r.skipped.length ? ' Skipped ' + r.skipped.length + ': ' + r.skipped.map(esc).join('; ') : ''}</div>`;
+    lastRowsKey = ''; refresh();
+  } catch (e) { $('csvMsg').innerHTML = `<div class="msg bad">${esc(e.message)}</div>`; }
+};
+
+function renderLog() {
+  if (!S) return;
+  const L = { sent: '✅ Sent', failed: '❌ Failed', uncertain: '⚠️ Unsure', 'dry-run': '🔎 Checked', 'no-thanks': '🚫 No thanks', 'no-thanks-cleared': '↩️ No thanks undone', cleared: '↩️ Marked not sent' };
+  $('log').innerHTML = S.log.map((e) => `<div><b>${esc(e.atMyt)}</b> · ${L[e.result] || esc(e.result)} · ${esc(e.email)}${e.test ? ' (test)' : ''}${e.detail ? ' · <span class="note">' + esc(e.detail) + '</span>' : ''}${e.preview ? ` · <a href="${prev(e.preview)}" target="_blank">view email</a>` : ''}</div>`).join('') || '<span class="note">Nothing yet.</span>';
+}
+setInterval(renderLog, 2000); setTimeout(renderLog, 600);
+</script>
+</body>
+</html>

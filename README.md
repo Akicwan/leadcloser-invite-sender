@@ -1,0 +1,94 @@
+# LeadCloser invite sender
+
+A page that runs on your own PC (http://localhost:8179) and sends the LeadCloser tester invite to a list of businesses, one email at a time, from **your own mailbox**. It works through your webmail (Roundcube) in a Chrome window that you log in to yourself, so the tool never sees your password.
+
+It does exactly what you would do by hand:
+1. Open the invite in your inbox.
+2. Choose More > **Edit as new**.
+3. Put one business in To.
+4. Replace the name placeholder.
+5. Set priority to Highest.
+6. Send.
+
+It checks the email before every send and keeps a log, so nobody gets the invite twice.
+
+Nobody else can open your page; it only answers on your own PC.
+
+## What you need
+
+- Windows with **Google Chrome**
+- **Node.js** (LTS) from https://nodejs.org
+- A mailbox on the company webmail, with **the invite email sitting in your inbox**. Ask CY to send you your version.
+
+## Set up (once)
+
+1. Download this repo: **Code > Download ZIP**, then unzip it to a folder that stays put, e.g. `Documents\leadcloser-invite-sender`. If you use git, `git clone` works too.
+2. Double-click **setup.cmd**. It installs what's needed, creates `config.json` and puts **LeadCloser Invite Sender** on your Desktop.
+3. Open `config.json` in Notepad and set:
+
+| Setting | What to put |
+|---|---|
+| `sender` | Your mailbox, e.g. `name@getleadcloser.app`. Every send is refused unless From matches it. |
+| `invite.subject` | The invite's subject, **copied exactly** from your inbox. The tool finds the invite by this. |
+| `invite.placeholder` | The name placeholder in your invite, e.g. `[Firm name]`, `[Clinic name]` or `[Agency name]`. |
+| `invite.greeting` | The greeting line with `{name}` where the name goes, e.g. `Hi {name} team,`. Used to check the name went in. |
+| `invite.label` | A short title for the page, e.g. `Real estate`. |
+| `footerLine` | The footer sentence about where you found the address, exactly as it is in the invite. |
+
+Leave the rest as they are unless you know you need to change them.
+
+## Use it
+
+1. Double-click **LeadCloser Invite Sender** on your Desktop. A small window opens: keep it open while sending. Your browser opens the page.
+2. Top right shows whether the webmail is logged in. If not, press **Open webmail** and log in in the Chrome window that opens. You can minimize that window afterwards.
+3. **Import CSV…** your list. Columns:
+   - `firm`: the name used in the greeting
+   - `email`
+   - `footer` (optional): replaces the footer line for that business
+   - `note` (optional)
+   - `test` (optional): `yes` marks your own test inbox
+
+   See `contacts.example.csv`. You can paste straight from Excel or Google Sheets.
+4. Press **Check** on a row to see the exact email it would send. Nothing is sent.
+5. Send your **test row** first and look at it in your own inbox.
+6. Then **Send** one business, or **Start batch** to send the next N, one every 60–120 seconds. Both ask you to confirm the list first.
+
+Mark anyone who replies "no thanks" with **No thanks**. They are never emailed again.
+
+### Checked before every send
+
+It refuses to send if any of these is wrong:
+
+- **From:** your mailbox.
+- **To:** that one business only, with Cc and Bcc empty. "Edit as new" keeps the invite's original To, and the tool clears it.
+- **Subject:** the invite's subject.
+- **Priority:** Highest.
+- **Greeting:** contains the name, with no placeholder left.
+- **Picture:** the header picture is present.
+
+It also blocks anyone already sent to, anyone marked "no thanks", and anything over the daily limit (30 by default; change it on the page). A batch stops at the first problem.
+
+If a send times out without a "sent" message, that row shows **Check Sent folder**. Look in your Sent folder, then press **It was sent** or **It wasn't sent**.
+
+### Why the wait between emails
+
+New senders who send many emails in seconds end up in spam, and the mail host limits how many a mailbox can send per hour. Spacing them a minute or two apart, at random, keeps your invites in inboxes. Keep about 1–2 minutes for the first few days.
+
+## Your data stays on your PC
+
+These are created on your PC and are **never** uploaded. `.gitignore` excludes them:
+
+| File | What |
+|---|---|
+| `data/contacts.json` | Your list |
+| `data/log.jsonl` | Every check and send. **Don't delete it**: it's what prevents double sends. |
+| `data/no-thanks.json` | People who opted out |
+| `data/previews/` | A copy of each email as sent; open it from "view email" under Activity |
+| `chrome-profile/` | The Chrome window's login. **Never share this folder.** |
+| `config.json` | Your settings |
+
+## Updating
+
+Download the new version and copy your `config.json` and `data` folder into it. With git, just `git pull`.
+
+Times on the page are Malaysia time. Roundcube may show another time zone: set yours in Roundcube under Settings > Preferences > User Interface > Time zone.

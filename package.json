@@ -1,0 +1,8 @@
+{
+  "name": "tester-invite-sender",
+  "private": true,
+  "type": "module",
+  "description": "Local page (this PC only) that sends the LeadCloser tester invite from the logged-in webmail",
+  "scripts": { "start": "node server.mjs" },
+  "dependencies": { "playwright-core": "1.61.1" }
+}

@@ -1,0 +1,8 @@
+# Never commit anyone's data, login or settings
+data/
+chrome-profile/
+config.json
+
+node_modules/
+*.log
+*.tmp

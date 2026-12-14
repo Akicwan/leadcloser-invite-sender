@@ -1,0 +1,18 @@
+{
+  "port": 8179,
+  "cdpPort": 9333,
+  "chrome": "C:\\Program Files\\Google\\Chrome\\Application\\chrome.exe",
+  "webmailUrl": "https://webmail.apptrontechstudio.com/",
+  "sender": "your.name@getleadcloser.app",
+  "sentMailbox": "INBOX.Sent",
+  "invite": {
+    "label": "Corporate services",
+    "mailbox": "INBOX",
+    "subject": "PUT THE INVITE'S EXACT SUBJECT HERE",
+    "placeholder": "[Firm name]",
+    "greeting": "Hi {name} team,"
+  },
+  "footerLine": "We found this address on your public listing.",
+  "priority": "1",
+  "defaults": { "dailyCap": 30, "gapMin": 60, "gapMax": 120, "batchSize": 10 }
+}
