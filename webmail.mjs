@@ -98,6 +98,18 @@ export function makeWebmail(cfg, previewsDir) {
     }
   }
 
+  /** Opening the invite or the compose window happens before anything can be sent, so a slow
+   *  webmail page load there is retried once after 5 s instead of stopping a batch. */
+  async function retryOnTimeout(fn) {
+    try {
+      return await fn();
+    } catch (e) {
+      if (!/timeout/i.test(e.message)) throw e;
+      await new Promise((r) => setTimeout(r, 5000));
+      return fn();
+    }
+  }
+
   async function editAsNew(page) {
     await page.getByRole('button', { name: 'More' }).or(page.locator('a.more:visible')).first().click();
     await page.getByRole('menuitem', { name: 'Edit as new' }).or(page.locator('a:visible', { hasText: 'Edit as new' })).first().click();
@@ -196,8 +208,7 @@ export function makeWebmail(cfg, previewsDir) {
   /** Builds the email for this contact, checks it, saves a preview, then discards it. Sends nothing. */
   async function dryRun(contact, stem) {
     return withPage(async (page) => {
-      await openInvite(page);
-      await editAsNew(page);
+      await retryOnTimeout(async () => { await openInvite(page); await editAsNew(page); });
       await fill(page, contact);
       const s = await readCompose(page);
       const problems = problemsWith(s, contact);
@@ -210,8 +221,7 @@ export function makeWebmail(cfg, previewsDir) {
   /** Builds, checks and sends. Throws (sending nothing) if any check fails. */
   async function send(contact, stem) {
     return withPage(async (page) => {
-      await openInvite(page);
-      await editAsNew(page);
+      await retryOnTimeout(async () => { await openInvite(page); await editAsNew(page); });
       await fill(page, contact);
       const s = await readCompose(page);
       const problems = problemsWith(s, contact);
