@@ -243,18 +243,23 @@ export function makeWebmail(cfg, previewsDir) {
         e.uncertain = outcome === 'timeout';
         throw e;
       }
-      // Confirm the copy in Sent (newest message, addressed to this contact)
-      await page.waitForTimeout(1500);
-      await page.goto(`${base(page)}?_task=mail&_mbox=${encodeURIComponent(cfg.sentMailbox)}&_page=1`);
-      await page.waitForLoadState('networkidle');
-      await page.waitForFunction(() => document.querySelector('#messagelist tbody tr') || window.rcmail?.env?.messagecount === 0, null, { timeout: 15000 }).catch(() => {});
-      const rows = await page.$$eval('#messagelist tbody tr', (trs) => trs.map((r) => {
-        const b64 = r.id.replace('rcmrow', '').replace(/-/g, '+').replace(/_/g, '/');
-        let uid = 0; try { uid = Number(atob(b64)); } catch {}
-        return { uid, text: r.innerText.replace(/\s+/g, ' ').trim() };
-      }));
-      const newest = rows.sort((a, b) => b.uid - a.uid)[0];
-      const confirmed = !!newest && newest.text.toLowerCase().includes(contact.email.toLowerCase());
+      // The email is sent. From here on nothing may throw: a slow Sent check must never turn a sent
+      // email into a "failed" one (that would make it sendable again).
+      let newest = null;
+      let confirmed = false;
+      try {
+        await page.waitForTimeout(1500);
+        await page.goto(`${base(page)}?_task=mail&_mbox=${encodeURIComponent(cfg.sentMailbox)}&_page=1`);
+        await page.waitForLoadState('networkidle').catch(() => {});
+        await page.waitForFunction(() => document.querySelector('#messagelist tbody tr') || window.rcmail?.env?.messagecount === 0, null, { timeout: 15000 }).catch(() => {});
+        const rows = await page.$$eval('#messagelist tbody tr', (trs) => trs.map((r) => {
+          const b64 = r.id.replace('rcmrow', '').replace(/-/g, '+').replace(/_/g, '/');
+          let uid = 0; try { uid = Number(atob(b64)); } catch {}
+          return { uid, text: r.innerText.replace(/\s+/g, ' ').trim() };
+        }));
+        newest = rows.sort((x, y) => y.uid - x.uid)[0] || null;
+        confirmed = !!newest && newest.text.toLowerCase().includes(contact.email.toLowerCase());
+      } catch { /* sent, but the Sent folder could not be read: left unconfirmed */ }
       await backToInbox(page);
       return { compose: { from: s.from, to: s.to, subject: s.subject, priority: s.priorityLabel }, preview, sentUid: newest?.uid ?? null, confirmed };
     });

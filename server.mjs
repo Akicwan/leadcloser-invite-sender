@@ -45,6 +45,13 @@ const getSettings = () => ({ ...cfg.defaults, ...readJson('settings.json', {}) }
 const readLog = () => { try { return fs.readFileSync(fp('log.jsonl'), 'utf8').split('\n').filter(Boolean).map((l) => JSON.parse(l)); } catch { return []; } };
 const appendLog = (e) => fs.appendFileSync(fp('log.jsonl'), JSON.stringify({ at: new Date().toISOString(), atMyt: myt(), ...e }) + '\n');
 const norm = (e) => String(e || '').trim().toLowerCase();
+/** Turns a raw browser-automation error into one plain sentence. */
+function friendly(msg) {
+  const m = String(msg || '').replace(/\u001b\[[0-9;]*m/g, '').split(/\n\s*Call log:/)[0].trim();
+  if (/Timeout \d+ms exceeded/i.test(m)) return 'The webmail took too long to respond (over 30 seconds), so nothing was sent to this firm. It is usually a short slowdown: try again in a minute.';
+  if (/Target (page, context or browser )?(has been )?closed|Browser has been closed/i.test(m)) return 'The webmail Chrome window was closed. Press "Open webmail", log in, and try again. Nothing was sent to this firm.';
+  return m.split('\n')[0];
+}
 const EMAIL_RE = /^[^\s@,;<>"']+@[^\s@,;<>"']+\.[a-z]{2,}$/i;
 const myt = (d = new Date()) => new Intl.DateTimeFormat('en-GB', { timeZone: 'Asia/Kuala_Lumpur', day: 'numeric', month: 'short', hour: '2-digit', minute: '2-digit', hour12: false }).format(d);
 const mytDay = (d = new Date()) => new Intl.DateTimeFormat('en-CA', { timeZone: 'Asia/Kuala_Lumpur' }).format(d);
@@ -97,8 +104,9 @@ async function sendOne(c) {
       appendLog({ result: 'sent', test: !!c.test, email: c.email, name: c.name, sentUid: r.sentUid, confirmed: r.confirmed, preview: r.preview, detail: r.confirmed ? 'Copy found in Sent' : 'Sent, but the newest Sent copy did not match; check Sent' });
       return r;
     } catch (e) {
-      appendLog({ result: e.uncertain ? 'uncertain' : 'failed', email: c.email, name: c.name, detail: e.message, preview: e.preview || null });
-      throw e;
+      const detail = friendly(e.message);
+      appendLog({ result: e.uncertain ? 'uncertain' : 'failed', email: c.email, name: c.name, detail, preview: e.preview || null });
+      const err = new Error(detail); err.uncertain = e.uncertain; throw err;
     }
   });
 }
@@ -279,7 +287,7 @@ const server = http.createServer(async (req, res) => {
     }
     res.writeHead(404); res.end();
   } catch (e) {
-    json(res, 500, { error: e.message });
+    json(res, 500, { error: friendly(e.message) });
   }
 });
 server.on('error', (e) => {
