@@ -78,6 +78,7 @@ export function makeWebmail(cfg, previewsDir) {
       if (found.uids.length) return Math.max(...found.uids);
       if (p >= found.pages) break;
     }
+    await page.goto(`${base(page)}?_task=mail&_mbox=${encodeURIComponent(mailbox)}&_page=1`).catch(() => {});
     return null;
   }
 
@@ -189,7 +190,7 @@ export function makeWebmail(cfg, previewsDir) {
   }
 
   async function backToInbox(page) {
-    await page.goto(`${base(page)}?_task=mail&_mbox=INBOX`).catch(() => {});
+    await page.goto(`${base(page)}?_task=mail&_mbox=INBOX&_page=1`).catch(() => {});
   }
 
   /** Builds the email for this contact, checks it, saves a preview, then discards it. Sends nothing. */
@@ -234,8 +235,9 @@ export function makeWebmail(cfg, previewsDir) {
       }
       // Confirm the copy in Sent (newest message, addressed to this contact)
       await page.waitForTimeout(1500);
-      await page.goto(`${base(page)}?_task=mail&_mbox=${encodeURIComponent(cfg.sentMailbox)}`);
+      await page.goto(`${base(page)}?_task=mail&_mbox=${encodeURIComponent(cfg.sentMailbox)}&_page=1`);
       await page.waitForLoadState('networkidle');
+      await page.waitForFunction(() => document.querySelector('#messagelist tbody tr') || window.rcmail?.env?.messagecount === 0, null, { timeout: 15000 }).catch(() => {});
       const rows = await page.$$eval('#messagelist tbody tr', (trs) => trs.map((r) => {
         const b64 = r.id.replace('rcmrow', '').replace(/-/g, '+').replace(/_/g, '/');
         let uid = 0; try { uid = Number(atob(b64)); } catch {}
