@@ -10,9 +10,16 @@ It does exactly what you would do by hand:
 5. Set priority to Highest.
 6. Send.
 
-It checks the email before every send and keeps a log, so nobody gets the invite twice.
+## What it does
 
-Nobody else can open your page; it only answers on your own PC.
+- **Sends one email per business.** It starts from the invite in your inbox and puts the business's name in the greeting. Send one at a time, or in batches with a random gap between emails (1–2 minutes by default) and a daily limit.
+- **Checks every email before it goes:** From, To (that one business only, no Cc or Bcc), subject, priority, greeting and header picture. If anything is wrong, it refuses to send.
+- **Never emails anyone twice.** Every send is logged. If the webmail doesn't clearly confirm a send, the tool looks in your Sent folder before deciding, and asks you when it can't tell.
+- **Reads the replies** in your Inbox and spam folder. A clear "no thanks" is marked **No thanks** and never emailed again. Other replies are marked **Replied** for you to read. Undelivered emails are marked **Bounced**.
+- **Builds your list your way:** import a CSV (or paste from Excel or Google Sheets), or add one business at a time with **+ Add firm**.
+- **Stays on your PC.** The page only answers on your own computer, the tool never sees your webmail password, and your list and log are never uploaded.
+
+It needs no AI service and no account other than your webmail.
 
 ## What you need
 
@@ -49,6 +56,8 @@ Leave the rest as they are unless you know you need to change them.
    - `test` (optional): `yes` marks your own test inbox
 
    See `contacts.example.csv`. You can paste straight from Excel or Google Sheets.
+
+   To add a single business, press **+ Add firm** instead: firm name, email, and optionally a note and footer line. It refuses an address already on the list or one that said "no thanks". It also refuses anyone at a company where someone said "no thanks". Another address at a company already on the list (for example after a bounce) asks you first.
 4. Press **Check** on a row to see the exact email it would send. Nothing is sent.
 5. Send your **test row** first and look at it in your own inbox.
 6. Then **Send** one business, or **Start batch** to send the next N, one every 60–120 seconds. Both ask you to confirm the list first.
