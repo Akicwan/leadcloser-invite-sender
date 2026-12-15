@@ -6,6 +6,14 @@ if not exist node_modules\playwright-core (
   pause
   exit /b 1
 )
+if not exist node_modules\mailparser (
+  echo Installing an update...
+  call npm install --no-audit --no-fund || (
+    echo npm install failed.
+    pause
+    exit /b 1
+  )
+)
 node server.mjs --check || (
   pause
   exit /b 1

@@ -16,7 +16,7 @@
   .card { background:#fff; border:1px solid var(--line); border-radius:10px; padding:16px; }
   .card h2 { font-size:14px; margin:0 0 10px; }
   .row { display:flex; align-items:center; gap:10px; flex-wrap:wrap; }
-  .stats { display:grid; grid-template-columns:repeat(4, 1fr); gap:12px; }
+  .stats { display:grid; grid-template-columns:repeat(5, 1fr); gap:12px; }
   .stat { background:#fff; border:1px solid var(--line); border-radius:10px; padding:12px 14px; }
   .stat .n { font-size:22px; font-weight:650; }
   .stat .l { color:var(--mute); font-size:12px; }
@@ -34,6 +34,8 @@
   .ok { color:var(--green); background:var(--green-50); border-color:#bbf7d0; }
   .warn { color:var(--amber); background:var(--amber-50); border-color:#fde68a; }
   .bad { color:var(--red); background:var(--red-50); border-color:#fecaca; }
+  .info { color:#1d4ed8; background:#eff6ff; border-color:#bfdbfe; }
+  .note.reply { color:#334155; max-width:360px; margin-top:4px; white-space:normal; }
   .note { color:var(--mute); font-size:12.5px; }
   .msg { padding:9px 12px; border-radius:8px; margin-top:10px; }
   .progress { height:8px; background:#e2e8f0; border-radius:99px; overflow:hidden; flex:1; min-width:160px; }
@@ -75,7 +77,8 @@
   <div class="stats">
     <div class="stat"><div class="n" id="sReady">–</div><div class="l">Ready to send</div></div>
     <div class="stat"><div class="n" id="sSent">–</div><div class="l">Sent</div></div>
-    <div class="stat"><div class="n" id="sNo">–</div><div class="l">"No thanks" / failed</div></div>
+    <div class="stat"><div class="n" id="sReplied">–</div><div class="l">Replied</div></div>
+    <div class="stat"><div class="n" id="sNo">–</div><div class="l">"No thanks" / bounced / failed</div></div>
     <div class="stat"><div class="n" id="sToday">–</div><div class="l">Sent today (limit <input type="number" id="cap" min="1" max="200" title="Daily limit">)</div></div>
   </div>
 
@@ -89,6 +92,16 @@
     </div>
     <div id="bState" class="row" style="margin-top:10px"></div>
     <div class="note" style="margin-top:8px">Each email goes to one firm only, at Highest priority, from the invite in the webmail. A batch stops at the first problem. Best on weekday mornings. Never re-email anyone who said "no thanks".</div>
+  </div>
+
+  <div class="card">
+    <div class="row">
+      <h2 style="margin:0">Replies</h2>
+      <button id="rCheck">Check replies now</button>
+      <span class="note">Automatically every <select id="rEvery"><option value="0">off</option><option value="15">15 min</option><option value="30">30 min</option><option value="60">60 min</option></select> while this tool is running</span>
+    </div>
+    <div id="rState" style="margin-top:8px"></div>
+    <div class="note" style="margin-top:8px">Reads the Inbox and spam folder for replies from the firms you emailed, without opening or marking anything. A short, clear "no thanks" (English, Malay or Chinese) is marked <b>No thanks</b> by itself. Every other reply is marked <b>Replied</b> for you to read, and returned emails <b>Bounced</b>. A wrong <b>No thanks</b> can be undone on its row.</div>
   </div>
 
   <div class="card" id="dryCard" hidden>
@@ -146,7 +159,16 @@ let S = null, filter = 'all', lastRowsKey = '', working = null, hiddenDry = null
 
 const STATUS = {
   ready: ['Ready', ''], sent: ['Sent', 'ok'], 'no-thanks': ['No thanks', 'warn'], failed: ['Failed', 'bad'], uncertain: ['Check Sent folder', 'bad'],
+  replied: ['Replied', 'info'], bounced: ['Bounced', 'bad'],
 };
+function replyNote(c) {
+  const r = c.reply; const t = (r.text || '').replace(/\s+/g, ' ').trim();
+  const short = t.length > 220 ? t.slice(0, 220) + '…' : t;
+  if (r.kind === 'bounced') return `<div class="note reply">${esc(short || 'Returned by the receiving mail server.')}</div>`;
+  const lead = c.status === 'no-thanks' && c.by === 'reply' ? 'Labelled from their reply: ' : r.from && r.from !== c.email.toLowerCase() ? `From ${esc(r.from)}: ` : '';
+  return `<div class="note reply" title="${esc(t)}">${lead}“${esc(short || '(no text of its own)')}”</div>`
+    + (r.unsure && c.status !== 'no-thanks' ? `<div class="note" style="color:var(--amber)">${esc(r.why)}</div>` : '');
+}
 
 function render() {
   if (!S) return;
@@ -159,8 +181,9 @@ function render() {
   const firms = S.contacts.filter((c) => !c.test);
   const count = (st) => firms.filter((c) => c.status === st).length;
   $('sReady').textContent = count('ready');
-  $('sSent').textContent = count('sent');
-  $('sNo').textContent = `${count('no-thanks')} / ${count('failed') + count('uncertain')}`;
+  $('sSent').textContent = firms.filter((c) => c.sentAt).length;
+  $('sReplied').textContent = firms.filter((c) => c.reply && c.reply.kind !== 'bounced').length;
+  $('sNo').textContent = `${count('no-thanks')} / ${count('bounced')} / ${count('failed') + count('uncertain')}`;
   $('sToday').textContent = `${S.sentToday}`;
   if (document.activeElement !== $('cap')) $('cap').value = S.settings.dailyCap;
   for (const [id, k] of [['bCount', 'batchSize'], ['bMin', 'gapMin'], ['bMax', 'gapMax']]) if (!$(id).value) $(id).value = S.settings[k];
@@ -184,6 +207,22 @@ function render() {
   if (S.busy && !b.running) bs += `<span class="pill">Working: ${esc(S.busy)}…</span>`;
   $('bState').innerHTML = bs;
 
+  // replies
+  const rc = S.replyCheck || {};
+  if (document.activeElement !== $('rEvery')) $('rEvery').value = String(S.settings.checkRepliesEvery ?? 30);
+  $('rCheck').disabled = !!S.busy || !!b.running || wm.webmail !== 'ready';
+  let rs = '';
+  if (rc.running) rs = '<span class="pill">Checking replies…</span>';
+  else if (rc.error) rs = `<div class="msg bad">The check at ${esc(rc.at)} did not finish: ${esc(rc.error)}</div>`;
+  else if (rc.at) {
+    const s = rc.summary || {};
+    const found = [[s.noThanks, 'no thanks'], [s.replied, 'replied'], [s.bounced, 'bounced'], [s.other, 'other']].filter(([n]) => n).map(([n, l]) => `${n} ${l}`).join(' · ');
+    rs = `<span class="pill ${found ? 'info' : 'ok'}">Last checked ${esc(rc.at)}${rc.trigger === 'auto' ? ' (automatic)' : ''}: ${found ? 'found ' + esc(found) : 'nothing new'}</span> <span class="note">${s.looked || 0} new emails looked at.</span>`;
+  } else rs = '<span class="note">Not checked yet since the tool started.</span>';
+  if (b.running) rs += ' <span class="note">Paused while a batch is running.</span>';
+  else if (!rc.running && rc.nextAt && wm.webmail === 'ready') rs += ` <span class="note">Next automatic check about ${rc.nextAt <= Date.now() ? 'now' : new Date(rc.nextAt).toLocaleTimeString('en-GB', { hour: '2-digit', minute: '2-digit' })}.</span>`;
+  $('rState').innerHTML = rs;
+
   // dry run
   const d = S.lastDryRun;
   $('dryCard').hidden = !d || hiddenDry === d.preview;
@@ -195,7 +234,7 @@ function render() {
   }
 
   // tabs
-  const tabs = [['all', 'All', firms.length], ['ready', 'Ready', count('ready')], ['sent', 'Sent', count('sent')], ['no-thanks', 'No thanks', count('no-thanks')], ['problem', 'Failed', count('failed') + count('uncertain')]];
+  const tabs = [['all', 'All', firms.length], ['ready', 'Ready', count('ready')], ['sent', 'Sent', count('sent')], ['replied', 'Replied', count('replied')], ['no-thanks', 'No thanks', count('no-thanks')], ['bounced', 'Bounced', count('bounced')], ['problem', 'Failed', count('failed') + count('uncertain')]];
   $('tabs').innerHTML = tabs.map(([k, l, n]) => `<button class="small ${filter === k ? 'on' : ''}" data-tab="${k}">${l} ${n}</button>`).join('');
 
   // rows: skip re-render while the person is typing in the table
@@ -210,7 +249,7 @@ function render() {
   $('rows').innerHTML = list.map((c) => {
     const [label, cls] = STATUS[c.status] || [c.status, ''];
     const when = c.at ? ` · ${esc(c.at)}` : '';
-    const sendable = c.test || c.status === 'ready' || c.status === 'failed';
+    const sendable = (c.test && c.status !== 'no-thanks' && c.status !== 'uncertain') || c.status === 'ready' || c.status === 'failed';
     const busyHere = working === c.id;
     return `<tr class="${c.test ? 'test-row' : ''}" data-id="${c.id}">
       <td class="rank">${esc(c.rank)}</td>
@@ -219,13 +258,14 @@ function render() {
       <td><div class="email">${esc(c.email)}</div><div class="who">${esc(c.test ? c.note : [c.note, c.area].filter(Boolean).join(' · '))}</div></td>
       <td><span class="badge ${cls}" title="${esc(c.detail || '')}">${label}${when}</span>
           ${c.status === 'uncertain' ? `<div class="row" style="margin-top:4px"><button class="small" data-act="mark-sent">It was sent</button><button class="small" data-act="clear">It wasn't sent</button></div>` : ''}
-          ${c.status === 'failed' ? `<div class="note">${esc(c.detail || '')}</div>` : ''}</td>
+          ${c.status === 'failed' ? `<div class="note">${esc(c.detail || '')}</div>` : ''}
+          ${c.reply ? replyNote(c) : ''}</td>
       <td class="actions">
         <button class="small" data-act="dry" ${canAct ? '' : 'disabled'} title="Build the email in the webmail, check it and show it here. Sends nothing.">${busyHere ? 'Checking…' : 'Check'}</button>
         <button class="small primary" data-act="send" ${canAct && sendable ? '' : 'disabled'}>Send</button>
-        ${c.test ? '' : `<button class="small" data-act="nothanks">${c.status === 'no-thanks' ? 'Undo no thanks' : 'No thanks'}</button>`}
+        ${c.test && c.status !== 'no-thanks' ? '' : `<button class="small" data-act="nothanks">${c.status === 'no-thanks' ? 'Undo no thanks' : 'No thanks'}</button>`}
         <button class="small" data-act="footer" title="Change the footer's 'where we found your address' line for this firm">Footer</button>
-        ${c.test ? '' : `<button class="small danger" data-act="remove" ${c.status === 'sent' ? 'disabled' : ''}>Remove</button>`}
+        ${c.test ? '' : `<button class="small danger" data-act="remove" ${c.sentAt ? 'disabled' : ''}>Remove</button>`}
       </td></tr>`;
   }).join('') || '<tr><td colspan="5" class="note">No firms here.</td></tr>';
 }
@@ -239,6 +279,8 @@ $('dryHide').onclick = () => { hiddenDry = S?.lastDryRun?.preview; render(); };
 $('tabs').onclick = (e) => { const t = e.target.closest('[data-tab]'); if (t) { filter = t.dataset.tab; lastRowsKey = ''; render(); } };
 $('q').oninput = () => { lastRowsKey = ''; render(); };
 $('openWm').onclick = async () => { try { await call('/api/open-webmail', {}); setTimeout(refresh, 1500); } catch (e) { alert(e.message); } };
+$('rCheck').onclick = async () => { $('rCheck').disabled = true; try { await call('/api/check-replies', {}); } catch (e) { alert(e.message); } refresh(); };
+$('rEvery').onchange = async () => { try { await call('/api/settings', { checkRepliesEvery: $('rEvery').value }); refresh(); } catch (e) { alert(e.message); } };
 $('cap').onchange = async () => { try { await call('/api/settings', { dailyCap: $('cap').value }); refresh(); } catch (e) { alert(e.message); } };
 
 $('rows').addEventListener('change', async (e) => {
@@ -304,7 +346,8 @@ $('csvGo').onclick = async () => {
 function renderLog() {
   if (!S) return;
   const L = { sent: '✅ Sent', failed: '❌ Failed', uncertain: '⚠️ Unsure', 'dry-run': '🔎 Checked', 'no-thanks': '🚫 No thanks', 'no-thanks-cleared': '↩️ No thanks undone', cleared: '↩️ Marked not sent' };
-  $('log').innerHTML = S.log.map((e) => `<div><b>${esc(e.atMyt)}</b> · ${L[e.result] || esc(e.result)} · ${esc(e.email)}${e.test ? ' (test)' : ''}${e.detail ? ' · <span class="note">' + esc(e.detail) + '</span>' : ''}${e.preview ? ` · <a href="${prev(e.preview)}" target="_blank">view email</a>` : ''}</div>`).join('') || '<span class="note">Nothing yet.</span>';
+  const RL = { 'no-thanks': '🚫 Replied "no thanks"', replied: '💬 Replied', bounced: '📭 Bounced', 'auto-reply': '🤖 Auto-reply', unmatched: '❓ Reply, firm not known' };
+  $('log').innerHTML = S.log.map((e) => `<div><b>${esc(e.atMyt)}</b> · ${e.result === 'reply' ? (RL[e.kind] || '💬 Reply') : (L[e.result] || esc(e.result))} · ${esc(e.email)}${e.test ? ' (test)' : ''}${e.detail ? ' · <span class="note">' + esc(e.detail) + '</span>' : ''}${e.preview ? ` · <a href="${prev(e.preview)}" target="_blank">view email</a>` : ''}</div>`).join('') || '<span class="note">Nothing yet.</span>';
 }
 setInterval(renderLog, 2000); setTimeout(renderLog, 600);
 </script>

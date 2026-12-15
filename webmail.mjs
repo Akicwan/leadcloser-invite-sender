@@ -372,6 +372,71 @@ export function makeWebmail(cfg, previewsDir) {
     });
   }
 
+  // ---------- replies ----------
+  /** One page of a folder's message list: uid, sender address, subject (newest first). */
+  async function listPage(page, mbox, pg) {
+    for (let attempt = 0; ; attempt++) {
+      try {
+        await page.goto(`${base(page)}?_task=mail&_mbox=${encodeURIComponent(mbox)}&_page=${pg}`, NAV);
+        await assertLoggedIn(page);
+        await waitFor(page, () => !!document.querySelector('#messagelist tbody tr') || window.rcmail?.env?.messagecount === 0, null, { timeout: 20000 });
+        await page.waitForTimeout(400);
+        const rows = await page.$$eval('#messagelist tbody tr', (trs) => trs.map((r) => {
+          let uid = 0; try { uid = Number(atob(r.id.replace('rcmrow', '').replace(/-/g, '+').replace(/_/g, '/'))); } catch {}
+          const adr = r.querySelector('.fromto [title], .adr [title]');
+          const who = (adr?.textContent || r.querySelector('.fromto')?.textContent || '').trim();
+          return { uid, from: (adr?.getAttribute('title') || (who.includes('@') ? who : '')).toLowerCase(), fromName: who,
+            subject: (r.querySelector('.subject a')?.textContent || '').replace(/\s+/g, ' ').trim() };
+        }));
+        const pages = await page.evaluate(() => window.rcmail?.env?.pagecount || 1);
+        return { rows: rows.filter((r) => r.uid), pages };
+      } catch (e) {
+        if (attempt >= 2 || /logged in|session has ended/i.test(e.message)) throw e;
+        await page.waitForTimeout(2000); // the list sometimes reloads itself while it is being read
+      }
+    }
+  }
+  /** The raw email, as the webmail's "view source" gives it. Does not mark it as read. */
+  async function rawSource(page, mbox, uid) {
+    try {
+      const b64 = await page.evaluate(async ({ mbox, uid }) => {
+        const r = await fetch(`?_task=mail&_uid=${uid}&_mbox=${encodeURIComponent(mbox)}&_action=viewsource`, { credentials: 'include' });
+        if (!r.ok) throw new Error('HTTP ' + r.status);
+        const buf = new Uint8Array(await r.arrayBuffer());
+        let s = ''; for (let i = 0; i < buf.length; i += 0x8000) s += String.fromCharCode.apply(null, buf.subarray(i, i + 0x8000));
+        return btoa(s);
+      }, { mbox, uid });
+      return Buffer.from(b64, 'base64');
+    } catch { return null; }
+  }
+  /** Lists mail newer than since[folder] in the Inbox and the spam folder, and downloads the ones
+   *  mayMatter(row, folder) picks. Reads only: nothing is opened, moved or marked as read. */
+  async function scanMail({ since = {}, maxPages = 6, mayMatter }) {
+    return withPage(async (page) => {
+      await page.goto(`${base(page)}?_task=mail&_mbox=INBOX&_page=1`, NAV);
+      await assertLoggedIn(page);
+      const boxes = await waitFor(page, () => window.rcmail?.env?.mailboxes && Object.keys(window.rcmail.env.mailboxes), null, { timeout: 20000 });
+      const folders = ['INBOX', ...boxes.filter((m) => /junk|spam/i.test(m))];
+      const out = { folders: {}, picked: [] };
+      for (const mbox of folders) {
+        const floor = Number(since[mbox]) || 0;
+        let top = floor; let seen = 0; const uids = new Set();
+        for (let pg = 1, pages = 1; pg <= Math.min(maxPages, pages); pg++) {
+          const r = await listPage(page, mbox, pg);
+          pages = r.pages;
+          const fresh = r.rows.filter((x) => x.uid > floor && !uids.has(x.uid));
+          for (const x of fresh) { uids.add(x.uid); top = Math.max(top, x.uid); if (mayMatter(x, mbox)) out.picked.push({ mbox, ...x }); }
+          seen += fresh.length;
+          if (!fresh.length || fresh.length < r.rows.length) break; // reached mail checked last time
+        }
+        out.folders[mbox] = { top, seen };
+      }
+      for (const p of out.picked) p.raw = await rawSource(page, p.mbox, p.uid);
+      await backToInbox(page);
+      return out;
+    });
+  }
+
   /** Opens the webmail: starts Chrome (own profile) if it is not running, else opens a tab. */
   async function open(chromeProfileDir, spawnFn) {
     const st = await status();
@@ -386,5 +451,5 @@ export function makeWebmail(cfg, previewsDir) {
     return 'already-open';
   }
 
-  return { status, dryRun, send, open };
+  return { status, dryRun, send, open, scanMail };
 }

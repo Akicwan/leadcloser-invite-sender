@@ -53,7 +53,15 @@ Leave the rest as they are unless you know you need to change them.
 5. Send your **test row** first and look at it in your own inbox.
 6. Then **Send** one business, or **Start batch** to send the next N, one every 60–120 seconds. Both ask you to confirm the list first.
 
-Mark anyone who replies "no thanks" with **No thanks**. They are never emailed again.
+### Replies
+
+The **Replies** section reads your Inbox and spam folder for replies from the businesses you emailed. It never opens, moves or marks an email as read, and never sends anything.
+
+- A short, clear "no thanks" (English, Malay or Chinese) is marked **No thanks** by itself. They are never emailed again.
+- Any other reply is marked **Replied**, with its first lines shown. Read it yourself: it may be a question or interest. A reply that says "no thanks" but also asks something is left for you too.
+- An email that came back undelivered is marked **Bounced**, with the reason.
+
+It checks every 30 minutes while the tool is open (change or turn this off on the page), never during a batch. Press **Check replies now** to check at once. If someone is marked No thanks by mistake, press **Undo no thanks** on their row. You can also press **No thanks** yourself on any row.
 
 ### Checked before every send
 
@@ -66,7 +74,7 @@ It refuses to send if any of these is wrong:
 - **Greeting:** contains the name, with no placeholder left.
 - **Picture:** the header picture is present.
 
-It also blocks anyone already sent to, anyone marked "no thanks", and anything over the daily limit (30 by default; change it on the page). A batch stops at the first problem.
+It also blocks anyone already sent to, anyone marked "no thanks" or bounced, and anything over the daily limit (30 by default; change it on the page). A batch stops at the first problem.
 
 If a send times out without a "sent" message, that row shows **Check Sent folder**. Look in your Sent folder, then press **It was sent** or **It wasn't sent**.
 
@@ -83,12 +91,13 @@ These are created on your PC and are **never** uploaded. `.gitignore` excludes t
 | `data/contacts.json` | Your list |
 | `data/log.jsonl` | Every check and send. **Don't delete it**: it's what prevents double sends. |
 | `data/no-thanks.json` | People who opted out |
+| `data/replies.json` | Replies already read, and how each was labelled |
 | `data/previews/` | A copy of each email as sent; open it from "view email" under Activity |
 | `chrome-profile/` | The Chrome window's login. **Never share this folder.** |
 | `config.json` | Your settings |
 
 ## Updating
 
-Download the new version and copy your `config.json` and `data` folder into it. With git, just `git pull`.
+Download the new version and copy your `config.json` and `data` folder into it. With git, just `git pull`. Then start it as usual: it installs anything new by itself.
 
 Times on the page are Malaysia time. Roundcube may show another time zone: set yours in Roundcube under Settings > Preferences > User Interface > Time zone.

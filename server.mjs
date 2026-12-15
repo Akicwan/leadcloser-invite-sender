@@ -7,6 +7,7 @@ import crypto from 'node:crypto';
 import { spawn } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 import { makeWebmail } from './webmail.mjs';
+import { readMessage, classify, matchContact, rowMayMatter, linesFromHtml, FREE_MAIL } from './replies.mjs';
 
 const DIR = path.dirname(fileURLToPath(import.meta.url));
 const DATA = path.join(DIR, 'data');
@@ -41,7 +42,18 @@ const readJson = (n, d) => { try { return JSON.parse(fs.readFileSync(fp(n), 'utf
 const writeJson = (n, v) => { fs.writeFileSync(fp(n) + '.tmp', JSON.stringify(v, null, 1)); fs.renameSync(fp(n) + '.tmp', fp(n)); };
 const getContacts = () => readJson('contacts.json', []);
 const getNoThanks = () => readJson('no-thanks.json', []);
-const getSettings = () => ({ ...cfg.defaults, ...readJson('settings.json', {}) });
+const getReplies = () => readJson('replies.json', { since: {}, messages: {} });
+/** email -> the newest reply about that firm (replied, no-thanks or bounced) */
+function replyIndex(store = getReplies()) {
+  const idx = new Map();
+  for (const r of Object.values(store.messages || {})) {
+    if (!r.email || !['replied', 'no-thanks', 'bounced'].includes(r.kind)) continue;
+    const cur = idx.get(norm(r.email));
+    if (!cur || String(r.date || '') > String(cur.date || '')) idx.set(norm(r.email), r);
+  }
+  return idx;
+}
+const getSettings = () => ({ checkRepliesEvery: 30, ...cfg.defaults, ...readJson('settings.json', {}) });
 const readLog = () => { try { return fs.readFileSync(fp('log.jsonl'), 'utf8').split('\n').filter(Boolean).map((l) => JSON.parse(l)); } catch { return []; } };
 const appendLog = (e) => fs.appendFileSync(fp('log.jsonl'), JSON.stringify({ at: new Date().toISOString(), atMyt: myt(), ...e }) + '\n');
 const norm = (e) => String(e || '').trim().toLowerCase();
@@ -62,24 +74,31 @@ function sentToday(log = readLog()) {
   const today = mytDay();
   return log.filter((e) => e.result === 'sent' && !e.test && mytDay(new Date(e.at)) === today).length;
 }
-function statusOf(c, log, noThanks) {
+function statusOf(c, log, noThanks, replies = new Map()) {
   const e = norm(c.email);
-  if (noThanks.some((n) => norm(n.email) === e)) return { status: 'no-thanks' };
   const mine = log.filter((x) => norm(x.email) === e);
   const sent = mine.find((x) => x.result === 'sent');
-  if (sent) return { status: 'sent', at: sent.atMyt, confirmed: sent.confirmed };
+  const sentAt = sent?.atMyt || null;
+  const r = replies.get(e);
+  const reply = r ? { kind: r.kind, text: r.text, unsure: !!r.unsure, why: r.why || '', from: r.from, at: r.date ? myt(new Date(r.date)) : r.checkedAt } : null;
+  const nt = noThanks.find((n) => norm(n.email) === e);
+  if (nt) return { status: 'no-thanks', at: nt.at, sentAt, reply, by: nt.by || 'button' };
+  if (r?.kind === 'bounced') return { status: 'bounced', at: reply.at, sentAt, detail: r.text, reply };
+  if (r) return { status: 'replied', at: reply.at, sentAt, reply };
+  if (sent) return { status: 'sent', at: sent.atMyt, confirmed: sent.confirmed, sentAt };
   const last = mine.filter((x) => ['failed', 'uncertain', 'cleared'].includes(x.result)).pop();
   if (last?.result === 'uncertain') return { status: 'uncertain', at: last.atMyt, detail: last.detail };
   if (last?.result === 'failed') return { status: 'failed', at: last.atMyt, detail: last.detail };
   return { status: 'ready' };
 }
 /** Why this contact must not be sent to right now (null = OK). */
-function blockerFor(c, log = readLog()) {
+function blockerFor(c, log = readLog(), replies = replyIndex()) {
   if (!c) return 'Contact not found.';
   if (!EMAIL_RE.test(c.email)) return `"${c.email}" is not a valid email address.`;
   if (!c.name || /[[\]]/.test(c.name)) return 'The greeting name is empty or still has brackets.';
-  const st = statusOf(c, log, getNoThanks()).status;
-  if (st === 'sent' && !c.test) return `${c.email} was already sent the invite.`;
+  const st = statusOf(c, log, getNoThanks(), replies).status;
+  if (st === 'bounced' && !c.test) return `${c.email} bounced: that address does not work.`;
+  if ((st === 'sent' || st === 'replied') && !c.test) return `${c.email} was already sent the invite.`;
   if (st === 'no-thanks') return `${c.email} said "no thanks".`;
   if (st === 'uncertain') return `The last send to ${c.email} may have gone out. Check the Sent folder, then press "It was sent" or "It wasn't sent".`;
   if (!c.test && sentToday(log) >= getSettings().dailyCap) return `Today's limit of ${getSettings().dailyCap} emails is reached.`;
@@ -95,6 +114,96 @@ async function exclusive(label, fn) {
 }
 let lastDryRun = null;
 let batch = { running: false };
+
+// ---------- replies ----------
+let replyCheck = { running: false, at: null, atMs: 0, summary: null, error: null, trigger: null };
+let ourLinesCache = { file: null, lines: [] };
+/** Sentences of our own email (newest saved preview): used to cut it out of replies that quote it. */
+function ourEmailLines() {
+  try {
+    const f = fs.readdirSync(PREVIEWS).filter((n) => n.endsWith('.html')).sort().pop();
+    if (f && f !== ourLinesCache.file) ourLinesCache = { file: f, lines: linesFromHtml(fs.readFileSync(path.join(PREVIEWS, f), 'utf8')) };
+  } catch {}
+  return ourLinesCache.lines;
+}
+const GREETING = cfg.invite.greeting || 'Hi {name} team,';
+const LOGGED_KINDS = ['no-thanks', 'replied', 'bounced', 'auto-reply', 'unmatched'];
+const isReplySubject = (s) => /^\s*(re|aw|balas|sv|fw|fwd)\b/i.test(s || '') || String(s || '').toLowerCase().includes(String(cfg.invite.subject || '').toLowerCase());
+
+/** Reads new mail and labels replies about firms we emailed: a clear "no thanks" is marked No thanks,
+ *  any other reply Replied (for a person to read), a bounce Bounced. Never sends anything. */
+async function checkReplies(trigger) {
+  return exclusive('checking replies', async () => {
+    replyCheck = { ...replyCheck, running: true, trigger };
+    try {
+      const store = getReplies(); store.since ||= {}; store.messages ||= {};
+      const log = readLog(); const contacts = getContacts();
+      const first = new Map();
+      for (const e of log) if (e.result === 'sent' && !first.has(norm(e.email))) first.set(norm(e.email), e);
+      const sent = [...first.values()].map((e) => ({ email: norm(e.email), at: e.at, name: contacts.find((c) => norm(c.email) === norm(e.email))?.name || e.name || '' }));
+      const emails = new Set(sent.map((s) => s.email));
+      const domains = new Set(sent.map((s) => s.email.split('@')[1]).filter((d) => d && !FREE_MAIL.test(d)));
+      // Mail from our own team (same domain as the sender) is never a firm's reply.
+      const ownDomain = norm(cfg.sender).split('@')[1] || '';
+      const ours = (from) => { const f = norm(from); return !!ownDomain && f.split('@')[1] === ownDomain && !emails.has(f); };
+      const firstSendMs = Math.min(...sent.map((s) => new Date(s.at).getTime()).filter(Number.isFinite));
+      const scan = await webmail.scanMail({ since: store.since, mayMatter: (row, mbox) => !store.messages[`${mbox}:${row.uid}`] && !ours(row.from) && rowMayMatter(row, emails, domains, cfg.invite.subject) });
+      const lines = ourEmailLines();
+      const sum = { looked: Object.values(scan.folders).reduce((n, f) => n + f.seen, 0), noThanks: 0, replied: 0, bounced: 0, other: 0 };
+      const unreadable = {};
+      const noThanks = getNoThanks();
+      for (const p of scan.picked) {
+        let msg = null;
+        try { if (p.raw) msg = await readMessage(p.raw, lines); } catch {}
+        if (!msg) { (unreadable[p.mbox] ||= []).push(p.uid); continue; } // tried again next time
+        const hit = matchContact(msg, sent, { inviteSubject: cfg.invite.subject, greeting: GREETING });
+        let kind; let c = { unsure: false, why: '' };
+        if (msg.isBounce) kind = msg.delayed ? 'delayed' : hit ? 'bounced' : 'bounce-other';
+        else if (!hit) kind = isReplySubject(msg.subject) && !ours(msg.from) && !(new Date(msg.date).getTime() < firstSendMs - 10 * 60000) ? 'unmatched' : 'other';
+        else if (msg.isAuto) kind = 'auto-reply';
+        else { c = classify(msg.text); kind = c.kind; }
+        const rec = { mbox: p.mbox, uid: p.uid, date: msg.date, from: msg.from, fromName: msg.fromName, subject: msg.subject, kind,
+          email: hit?.contact.email || null, name: hit?.contact.name || '', how: hit?.how || '', unsure: c.unsure, why: c.why,
+          text: (msg.isBounce ? msg.reason : msg.text).slice(0, 800), checkedAt: myt() };
+        store.messages[`${p.mbox}:${p.uid}`] = rec;
+        if (kind === 'no-thanks' && !noThanks.some((n) => norm(n.email) === rec.email)) {
+          noThanks.push({ email: rec.email, at: myt(), by: 'reply', from: rec.from });
+          writeJson('no-thanks.json', noThanks);
+        }
+        if (LOGGED_KINDS.includes(kind)) {
+          const words = rec.text.replace(/\s+/g, ' ').slice(0, 160) + (rec.text.length > 160 ? '…' : '');
+          const detail = kind === 'bounced' ? `Bounced: ${words || 'no reason given'}`
+            : kind === 'unmatched' ? `From ${rec.from}, not matched to a firm: "${words}"`
+            : kind === 'no-thanks' ? `Labelled No thanks (${c.why}): "${words}"`
+            : `${c.unsure ? c.why + ' ' : ''}"${words || '(no text)'}"`;
+          appendLog({ result: 'reply', kind, email: rec.email || rec.from, name: rec.name, detail });
+          if (kind === 'no-thanks') sum.noThanks++; else if (kind === 'bounced') sum.bounced++; else if (kind === 'replied') sum.replied++; else sum.other++;
+        }
+      }
+      for (const [mbox, f] of Object.entries(scan.folders)) store.since[mbox] = unreadable[mbox]?.length ? Math.min(...unreadable[mbox]) - 1 : f.top;
+      writeJson('replies.json', store);
+      replyCheck = { running: false, at: myt(), atMs: Date.now(), summary: sum, error: null, trigger };
+      return sum;
+    } catch (e) {
+      replyCheck = { ...replyCheck, running: false, at: myt(), atMs: Date.now(),
+        error: /Timeout/i.test(e.message) ? 'The webmail took too long to respond. Replies will be checked again later.' : friendly(e.message) };
+      throw e;
+    }
+  });
+}
+// Automatic check while the tool runs: never during a batch, and only with the webmail logged in.
+const startedMs = Date.now();
+function nextReplyCheckAt() {
+  const every = Number(getSettings().checkRepliesEvery) || 0;
+  if (!every) return null;
+  return replyCheck.atMs ? replyCheck.atMs + every * 60000 : startedMs + 90 * 1000;
+}
+setInterval(async () => {
+  const next = nextReplyCheckAt();
+  if (!next || Date.now() < next || busy || batch.running || replyCheck.running) return;
+  if ((await webmail.status()).webmail !== 'ready' || busy || batch.running) return;
+  checkReplies('auto').catch(() => {});
+}, 20 * 1000);
 
 async function sendOne(c) {
   const why = blockerFor(c);
@@ -201,12 +310,12 @@ async function api(req, res, url) {
   const find = (id) => getContacts().find((c) => c.id === id);
 
   if (m === 'GET /api/state') {
-    const log = readLog(); const noThanks = getNoThanks();
+    const log = readLog(); const noThanks = getNoThanks(); const replies = replyIndex();
     return json(res, 200, {
       sender: cfg.sender, invite: cfg.invite.label || 'Tester invite', subject: cfg.invite.subject, greeting: cfg.invite.greeting, placeholder: cfg.invite.placeholder, footerLine: cfg.footerLine,
-      webmail: await webmail.status(), busy, batch, lastDryRun, settings: getSettings(),
+      webmail: await webmail.status(), busy, batch, lastDryRun, settings: getSettings(), replyCheck: { ...replyCheck, nextAt: nextReplyCheckAt() },
       sentToday: sentToday(log), today: mytDay(),
-      contacts: getContacts().map((c) => ({ ...c, ...statusOf(c, log, noThanks) })),
+      contacts: getContacts().map((c) => ({ ...c, ...statusOf(c, log, noThanks, replies) })),
       log: log.slice(-40).reverse(),
     });
   }
@@ -214,7 +323,7 @@ async function api(req, res, url) {
     const how = await webmail.open(path.join(DIR, 'chrome-profile'), (exe, args) => spawn(exe, args, { detached: true, stdio: 'ignore' }).unref());
     return json(res, 200, { how });
   }
-  if (batch.running && /^POST \/api\/(send|dry-run|batch\/start|import)$/.test(m)) return json(res, 409, { error: 'A batch is running. Stop it first.' });
+  if (batch.running && /^POST \/api\/(send|dry-run|batch\/start|import|check-replies)$/.test(m)) return json(res, 409, { error: 'A batch is running. Stop it first.' });
 
   if (m === 'POST /api/dry-run') {
     const c = find(body.id); if (!c) return json(res, 404, { error: 'Contact not found.' });
@@ -228,7 +337,9 @@ async function api(req, res, url) {
     const r = await sendOne(c);
     return json(res, 200, { email: c.email, ...r });
   }
+  if (m === 'POST /api/check-replies') return json(res, 200, await checkReplies('button'));
   if (m === 'POST /api/batch/start') {
+    if (busy) return json(res, 409, { error: `Busy: ${busy}. Try again in a moment.` });
     const s = getSettings();
     const count = Math.max(1, Math.min(Number(body.count) || s.batchSize, 100));
     const gapMin = Math.max(30, Number(body.gapMin) || s.gapMin); const gapMax = Math.max(gapMin, Number(body.gapMax) || s.gapMax);
@@ -236,7 +347,8 @@ async function api(req, res, url) {
     const log = readLog();
     const room = s.dailyCap - sentToday(log);
     if (room <= 0) return json(res, 400, { error: `Today's limit of ${s.dailyCap} emails is reached.` });
-    const ids = getContacts().filter((c) => !c.test && !blockerFor(c, log)).slice(0, Math.min(count, room)).map((c) => c.id);
+    const replies = replyIndex();
+    const ids = getContacts().filter((c) => !c.test && !blockerFor(c, log, replies)).slice(0, Math.min(count, room)).map((c) => c.id);
     if (!ids.length) return json(res, 400, { error: 'No firms are ready to send.' });
     if (body.expect && JSON.stringify(body.expect) !== JSON.stringify(ids)) return json(res, 409, { error: 'The list changed since you confirmed. Press Start again.' });
     if (!body.expect) return json(res, 200, { confirm: ids, emails: ids.map((id) => find(id).email) });
@@ -260,8 +372,10 @@ async function api(req, res, url) {
   if (m === 'POST /api/clear-uncertain') { appendLog({ result: 'cleared', email: norm(body.email), detail: 'Marked NOT sent after checking the Sent folder' }); return json(res, 200, {}); }
   if (m === 'POST /api/mark-sent') { appendLog({ result: 'sent', email: norm(body.email), confirmed: true, detail: 'Marked sent by hand after checking the Sent folder' }); return json(res, 200, {}); }
   if (m === 'POST /api/settings') {
-    const cap = Math.max(1, Math.min(Number(body.dailyCap) || cfg.defaults.dailyCap, 200));
-    writeJson('settings.json', { ...readJson('settings.json', {}), dailyCap: cap }); return json(res, 200, getSettings());
+    const cur = readJson('settings.json', {});
+    if (body.dailyCap !== undefined) cur.dailyCap = Math.max(1, Math.min(Number(body.dailyCap) || cfg.defaults.dailyCap, 200));
+    if (body.checkRepliesEvery !== undefined) cur.checkRepliesEvery = [0, 15, 30, 60].includes(Number(body.checkRepliesEvery)) ? Number(body.checkRepliesEvery) : 30;
+    writeJson('settings.json', cur); return json(res, 200, getSettings());
   }
   return json(res, 404, { error: 'Unknown request.' });
 }
