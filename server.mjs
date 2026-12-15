@@ -357,6 +357,29 @@ async function api(req, res, url) {
   }
   if (m === 'POST /api/batch/stop') { batch.stop = true; return json(res, 200, { stopping: true }); }
   if (m === 'POST /api/import') return json(res, 200, importCsv(String(body.csv || ''), !!body.replace));
+  if (m === 'POST /api/contact/add') {
+    // One firm typed in by hand, e.g. another address for a firm whose first one bounced.
+    const name = String(body.name || '').trim().replace(/\s+/g, ' ');
+    const email = String(body.email || '').trim(); const e = norm(email);
+    if (!name || /[[\]]/.test(name)) return json(res, 400, { error: 'Type the firm name used in the greeting (no brackets).' });
+    if (!EMAIL_RE.test(email)) return json(res, 400, { error: `"${email}" is not a valid email address.` });
+    const all = getContacts(); const log = readLog(); const nt = getNoThanks(); const rp = replyIndex();
+    const dupe = all.find((c) => norm(c.email) === e);
+    if (dupe) return json(res, 400, { error: `${email} is already on the list, as ${dupe.name}.` });
+    if (nt.some((n) => norm(n.email) === e)) return json(res, 400, { error: `${email} said "no thanks" before, so it can't be added.` });
+    const dom = e.split('@')[1];
+    const sameCo = FREE_MAIL.test(dom) ? [] : all.filter((c) => !c.test && norm(c.email).split('@')[1] === dom)
+      .map((c) => ({ name: c.name, email: c.email, status: statusOf(c, log, nt, rp).status }));
+    const out = sameCo.find((c) => c.status === 'no-thanks');
+    if (out) return json(res, 400, { error: `${out.name} (${out.email}) said "no thanks", so no one else at ${dom} can be added.` });
+    if (sameCo.length && !body.sameCompanyOk) return json(res, 409, { sameCompany: sameCo });
+    const nums = all.map((c) => Number(c.rank)).filter((n) => Number.isInteger(n) && n > 0);
+    const c = { id: crypto.randomUUID(), rank: String(nums.length ? Math.max(...nums) + 1 : all.filter((x) => !x.test).length + 1),
+      name, firm: name, email, footer: String(body.footer || '').trim(), note: String(body.note || '').trim() };
+    writeJson('contacts.json', [...all, c]);
+    appendLog({ result: 'added', email, name, detail: 'Added by hand' + (sameCo.length ? `; same company as ${sameCo.map((x) => `${x.name} (${x.status})`).join(', ')}` : '') });
+    return json(res, 200, c);
+  }
   if (m === 'POST /api/contact/update') {
     const all = getContacts(); const c = all.find((x) => x.id === body.id); if (!c) return json(res, 404, { error: 'Contact not found.' });
     if (typeof body.name === 'string') { const n = body.name.trim(); if (!n || /[[\]]/.test(n)) return json(res, 400, { error: 'Greeting name cannot be empty or contain brackets.' }); c.name = n; }

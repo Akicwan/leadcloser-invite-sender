@@ -60,6 +60,8 @@
   dialog { border:1px solid var(--line); border-radius:12px; padding:18px; width:min(680px, 92vw); }
   dialog textarea { width:100%; height:220px; font-family:ui-monospace, Consolas, monospace; font-size:12.5px; }
   .test-row td { background:#f8fafc; }
+  dialog .form label { display:block; margin-top:10px; font-size:13px; }
+  dialog .form input { display:block; width:100%; margin-top:4px; box-sizing:border-box; }
 </style>
 </head>
 <body>
@@ -116,6 +118,7 @@
       <div class="tabs" id="tabs"></div>
       <div class="grow" style="flex:1"></div>
       <input id="q" placeholder="Search firm or email" style="width:220px">
+      <button id="addBtn">+ Add firm</button>
       <button id="importBtn">Import CSV…</button>
     </div>
     <table>
@@ -142,6 +145,24 @@
     <button class="primary" id="csvGo">Import</button>
   </div>
   <div id="csvMsg"></div>
+</dialog>
+
+<dialog id="addDlg">
+  <h2 style="margin-top:0;font-size:15px">Add a firm</h2>
+  <p class="note">One firm, or another address for a firm already on the list (for example after a bounce). It goes to the end of the list as Ready. Nothing is sent until you press Send or start a batch.</p>
+  <div class="form">
+    <label>Firm name, as it goes in the greeting<input id="afName" placeholder="Example Corporate Services" autocomplete="off"></label>
+    <div class="note" id="afGreet" style="margin-top:4px"></div>
+    <label>Email<input id="afEmail" placeholder="hello@example.com.my" autocomplete="off"></label>
+    <label>Note <span class="note">(optional: who it is)</span><input id="afNote" autocomplete="off"></label>
+    <label>Footer line <span class="note">(optional: where you found this address; empty = the usual line)</span><input id="afFooter" autocomplete="off"></label>
+  </div>
+  <div class="row" style="margin-top:12px">
+    <div style="flex:1"></div>
+    <button id="afCancel">Cancel</button>
+    <button class="primary" id="afGo">Add</button>
+  </div>
+  <div id="afMsg"></div>
 </dialog>
 
 <script>
@@ -330,6 +351,28 @@ $('bStart').onclick = async () => {
 };
 $('bStop').onclick = async () => { await call('/api/batch/stop', {}); refresh(); };
 
+const AF = ['afName', 'afEmail', 'afNote', 'afFooter'];
+const afGreet = () => { const [a, b = ''] = ((S && S.greeting) || 'Hi {name} team,').split('{name}'); $('afGreet').textContent = 'Greeting: ' + a + ($('afName').value.trim() || '…') + b; };
+$('addBtn').onclick = () => { for (const k of AF) $(k).value = ''; $('afMsg').textContent = ''; afGreet(); $('addDlg').showModal(); $('afName').focus(); };
+$('afName').oninput = afGreet;
+$('afCancel').onclick = () => $('addDlg').close();
+for (const k of AF) $(k).onkeydown = (e) => { if (e.key === 'Enter') $('afGo').click(); };
+$('afGo').onclick = async () => {
+  const body = { name: $('afName').value, email: $('afEmail').value, note: $('afNote').value, footer: $('afFooter').value };
+  const post = async (b) => { const r = await fetch('/api/contact/add', { method: 'POST', headers: { 'x-token': TOKEN, 'content-type': 'application/json' }, body: JSON.stringify(b) }); return { r, j: await r.json().catch(() => ({})) }; };
+  $('afGo').disabled = true;
+  try {
+    let { r, j } = await post(body);
+    if (r.status === 409 && j.sameCompany) {
+      const list = j.sameCompany.map((x) => `• ${x.name} <${x.email}>: ${(STATUS[x.status] || [x.status])[0]}`).join('\n');
+      if (!confirm(`Already on the list from the same company:\n\n${list}\n\nAdd ${body.email.trim()} as well?`)) return;
+      ({ r, j } = await post({ ...body, sameCompanyOk: true }));
+    }
+    if (!r.ok) throw new Error(j.error || r.statusText);
+    $('addDlg').close(); filter = 'all'; $('q').value = ''; lastRowsKey = ''; await refresh();
+  } catch (e) { $('afMsg').innerHTML = `<div class="msg bad">${esc(e.message)}</div>`; }
+  finally { $('afGo').disabled = false; }
+};
 $('importBtn').onclick = () => { $('csvMsg').textContent = ''; $('importDlg').showModal(); };
 $('csvCancel').onclick = () => $('importDlg').close();
 $('csvFile').onchange = async () => { const f = $('csvFile').files[0]; if (f) $('csvText').value = await f.text(); };
@@ -345,7 +388,7 @@ $('csvGo').onclick = async () => {
 
 function renderLog() {
   if (!S) return;
-  const L = { sent: '✅ Sent', failed: '❌ Failed', uncertain: '⚠️ Unsure', 'dry-run': '🔎 Checked', 'no-thanks': '🚫 No thanks', 'no-thanks-cleared': '↩️ No thanks undone', cleared: '↩️ Marked not sent' };
+  const L = { sent: '✅ Sent', failed: '❌ Failed', uncertain: '⚠️ Unsure', 'dry-run': '🔎 Checked', 'no-thanks': '🚫 No thanks', 'no-thanks-cleared': '↩️ No thanks undone', cleared: '↩️ Marked not sent', added: '➕ Added' };
   const RL = { 'no-thanks': '🚫 Replied "no thanks"', replied: '💬 Replied', bounced: '📭 Bounced', 'auto-reply': '🤖 Auto-reply', unmatched: '❓ Reply, firm not known' };
   $('log').innerHTML = S.log.map((e) => `<div><b>${esc(e.atMyt)}</b> · ${e.result === 'reply' ? (RL[e.kind] || '💬 Reply') : (L[e.result] || esc(e.result))} · ${esc(e.email)}${e.test ? ' (test)' : ''}${e.detail ? ' · <span class="note">' + esc(e.detail) + '</span>' : ''}${e.preview ? ` · <a href="${prev(e.preview)}" target="_blank">view email</a>` : ''}</div>`).join('') || '<span class="note">Nothing yet.</span>';
 }
