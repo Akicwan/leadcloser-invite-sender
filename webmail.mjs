@@ -6,6 +6,10 @@ import { chromium } from 'playwright-core';
 export function makeWebmail(cfg, previewsDir) {
   const greetingFor = (name) => (cfg.invite.greeting || 'Hi {name} team,').split('{name}').join(name);
   const cdp = `http://127.0.0.1:${cfg.cdpPort}`;
+  const needPicture = cfg.invite.requirePicture !== false;
+  const inviteLinks = cfg.invite.links || {};
+  const addresses = (v) => String(v || '').split(',').map((x) => x.trim().toLowerCase()).filter(Boolean);
+  const replyTo = addresses((cfg.invite.replyTo || []).join(',')); // who gets a firm's reply (empty = the sender, as before)
 
   /** Cheap status from Chrome's own tab list: no Playwright connection, no navigation. */
   async function status() {
@@ -193,7 +197,20 @@ export function makeWebmail(cfg, previewsDir) {
       ed.setDirty(true);
     }, [cfg.invite.placeholder, contact.name, cfg.footerLine, contact.footer || '']);
 
+    // "Edit as new" cuts a mailto link down to its address (subject and body are lost), so links named in
+    // invite.links (link text -> address) are put back in full.
+    await page.evaluate((links) => {
+      const ed = window.tinymce.get('composebody');
+      for (const a of ed.getBody().querySelectorAll('a')) {
+        const href = links[a.textContent.replace(/\s+/g, ' ').trim()];
+        if (href) { a.setAttribute('href', href); a.setAttribute('data-mce-href', href); }
+      }
+    }, inviteLinks);
+
     await page.evaluate((v) => { const sel = document.querySelector('select[name=_priority]'); sel.value = v; sel.dispatchEvent(new Event('change', { bubbles: true })); }, cfg.priority);
+
+    // Reply-To, when invite.replyTo names addresses. A missing field is caught by problemsWith before anything is sent.
+    if (replyTo.length) await page.evaluate((v) => { const f = document.querySelector('[name=_replyto]'); if (f) f.value = v; }, replyTo.join(', '));
   }
 
   async function readCompose(page) {
@@ -203,7 +220,9 @@ export function makeWebmail(cfg, previewsDir) {
       const imgs = [...(window.tinymce?.get('composebody')?.getBody()?.querySelectorAll('img') || [])];
       return imgs.length > 0 && imgs.every((i) => i.complete && (!needLoaded || i.naturalWidth > 0));
     }, needLoaded, { timeout: 15000 }).catch(() => {});
-    await settled(false);
+    // a plain invite (invite.requirePicture: false in config.json) has no picture to wait for
+    const hasPicture = await page.evaluate(() => !!window.tinymce?.get('composebody')?.getBody()?.querySelector('img'));
+    if (needPicture || hasPicture) await settled(false);
     const broken = await page.evaluate(() => {
       const bad = [...(window.tinymce?.get('composebody')?.getBody()?.querySelectorAll('img') || [])].filter((i) => i.complete && i.naturalWidth === 0);
       for (const i of bad) i.src = i.getAttribute('src');
@@ -219,10 +238,12 @@ export function makeWebmail(cfg, previewsDir) {
         to: document.querySelector('#_to')?.value || '',
         cc: document.querySelector('#_cc')?.value || '',
         bcc: document.querySelector('#_bcc')?.value || '',
+        replyTo: document.querySelector('[name=_replyto]')?.value || '',
         subject: document.querySelector('input[name=_subject]')?.value || '',
         priority: pr ? pr.value : '',
         priorityLabel: pr ? pr.options[pr.selectedIndex].text : '',
         text: ed ? ed.getBody().innerText.replace(/\s+/g, ' ') : '',
+        links: ed ? [...new DOMParser().parseFromString(ed.getContent(), 'text/html').querySelectorAll('a')].map((a) => [a.textContent.replace(/\s+/g, ' ').trim(), a.getAttribute('href')]) : [],
         imgs: ed ? [...ed.getBody().querySelectorAll('img')].filter((i) => i.naturalWidth > 0).length : 0,
       };
     });
@@ -234,6 +255,7 @@ export function makeWebmail(cfg, previewsDir) {
     const to = s.to.split(',').map((x) => x.trim().toLowerCase()).filter(Boolean);
     if (to.length !== 1 || to[0] !== contact.email.toLowerCase()) p.push(`To is "${s.to}" instead of only ${contact.email}`);
     if (s.cc.trim() || s.bcc.trim()) p.push('Cc or Bcc is not empty');
+    if (replyTo.length && addresses(s.replyTo).sort().join() !== [...replyTo].sort().join()) p.push(`Reply-To is "${s.replyTo}" instead of ${replyTo.join(', ')}`);
     if (!s.from.toLowerCase().includes(cfg.sender.toLowerCase())) p.push(`From is "${s.from}" instead of ${cfg.sender}`);
     if (s.subject !== cfg.invite.subject) p.push(`Subject is "${s.subject}"`);
     if (s.priority !== cfg.priority) p.push(`Priority is ${s.priorityLabel}`);
@@ -241,7 +263,10 @@ export function makeWebmail(cfg, previewsDir) {
     const greeting = greetingFor(contact.name);
     if (!s.text.includes(greeting.replace(/\s+/g, ' '))) p.push(`Greeting is not "${greeting}"`);
     if (contact.footer && !s.text.includes(contact.footer.replace(/\s+/g, ' '))) p.push('Custom footer line is missing');
-    if (s.imgs < 1) p.push('The header picture is missing');
+    if (needPicture && s.imgs < 1) p.push('The header picture is missing');
+    for (const [text, href] of Object.entries(inviteLinks)) {
+      if (!s.links.some(([t, h]) => t === text && h === href)) p.push(`The "${text}" link is missing or wrong`);
+    }
     return p;
   }
 
